@@ -24,11 +24,12 @@ impl Default for UdpSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            // 45454: Touch Portal / general listeners; 45455: aigakira-scs-overlay; 45457: aigakira-scs-map.
+            // 45454: Touch Portal / general listeners; 45455: aigakira-scs-overlay; 45457: aigakira-scs-map; 45458: aigakira-touchme.
             targets: vec![
                 "127.0.0.1:45454".into(),
                 "127.0.0.1:45455".into(),
                 "127.0.0.1:45457".into(),
+                "127.0.0.1:45458".into(),
             ],
             hz: 30,
         }
@@ -69,7 +70,7 @@ enabled = {udp_enabled}
 
 # Receivers as "host:port". The AIGAKIRA_UDP_TARGET environment variable
 # (comma-separated) overrides this.
-# Defaults: 45454 (Touch Portal / listeners), 45455 (aigakira-scs-overlay), 45457 (aigakira-scs-map).
+# Defaults: 45454 (Touch Portal / listeners), 45455 (aigakira-scs-overlay), 45457 (aigakira-scs-map), 45458 (aigakira-touchme).
 targets = {targets}
 
 # Datagrams per second, 1 to 120. AIGAKIRA_UDP_HZ overrides this.
@@ -183,6 +184,7 @@ mod tests {
         assert!(text.contains("127.0.0.1:45454"));
         assert!(text.contains("127.0.0.1:45455"));
         assert!(text.contains("127.0.0.1:45457"));
+        assert!(text.contains("127.0.0.1:45458"));
         let l2 = load_or_create(Some(path.clone()));
         assert!(!l2.created);
         assert_eq!(l2.settings, l.settings);
