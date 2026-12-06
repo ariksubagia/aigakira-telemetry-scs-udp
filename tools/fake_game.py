@@ -27,8 +27,22 @@ def payload(seq, sid, t, alive=True):
     rblinker = int(t / 5) % 2 == 1
     hazard = int(t / 13) % 2 == 1
     fuel = max(0.0, 600 - t)
+    # Drive a smooth loop near Berlin in ETS2 world coordinates (metres).
+    angle = t * 0.08
+    radius = 2200.0
+    pos_x = round(10800.0 + radius * math.cos(angle), 2)
+    pos_z = round(-15000.0 + radius * math.sin(angle), 2)
+    # Tangent vector: dx = -sin(angle), dz = cos(angle).
+    # SCS heading: 0 = North (-Z), 0.25 = West (-X), 0.5 = South (+Z), 0.75 = East (+X).
+    dx = -math.sin(angle)
+    dz = math.cos(angle)
+    bearing_rad = math.atan2(dx, -dz)
+    scs_heading = round(((-bearing_rad / (2 * math.pi)) % 1.0), 4)
+    rem_km = round(max(1.2, 185.0 - t * 0.4), 1)
+    eta_real_s = round(rem_km * 14.0, 1)
+    now_ms = int(time.time() * 1000)
     return {
-        "schema": SCHEMA, "seq": seq, "sid": sid, "ts": int(time.time() * 1000), "age_ms": 5,
+        "schema": SCHEMA, "seq": seq, "sid": sid, "ts": now_ms, "age_ms": 5,
         "alive": alive, "game": "ets2", "game_ver": "1.18", "paused": False, "truck": True,
         "drive": {"speed_ms": round(kmh / 3.6, 2), "speed_kmh": kmh, "rpm": round(900 + kmh * 8),
                   "rpm_max": 2500.0, "gear": gear, "dgear": gear, "gear_label": str(gear),
@@ -46,7 +60,27 @@ def payload(seq, sid, t, alive=True):
                    "reverse": False, "aux_front": 0, "aux_roof": 0},
         "warn": {"air": False, "air_emerg": False, "oil": False, "water": False, "battery": False,
                  "adblue": False},
-        "nav": {"limit_kmh": 80.0},
+        "nav": {
+            "limit_kmh": 80.0,
+            "distance_km": rem_km,
+            "eta_real_s": eta_real_s,
+            "eta_at_ms": now_ms + int(eta_real_s * 1000),
+        },
+        "pos": {
+            "x": pos_x, "y": 42.0, "z": pos_z,
+            "heading": scs_heading, "pitch": 0.0, "roll": 0.0,
+        },
+        "job": {
+            "src_city": "Berlin", "src_city_id": "berlin",
+            "src_company": "Tradeaux", "src_company_id": "tradeaux",
+            "dst_city": "Paris", "dst_city_id": "paris",
+            "dst_company": "Stokes", "dst_company_id": "stokes",
+            "cargo": "Electronics", "cargo_id": "electronics",
+            "cargo_mass_kg": 12500.0, "cargo_unit_mass_kg": 1250.0,
+            "cargo_unit_count": 10, "cargo_loaded": True,
+            "income": 15420, "delivery_min": 2880, "planned_km": 1050,
+            "market": "freight_market", "special": False,
+        },
     }
 
 

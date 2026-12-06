@@ -8,6 +8,8 @@ for the **native Linux** game.
 
 For an in-game HUD overlay, install the companion **`aigakira-scs-overlay`**
 plugin, which listens on `127.0.0.1:45455` (one of the default UDP targets).
+For a live phone/browser GPS map, install **`aigakira-scs-map`**, which listens
+on `127.0.0.1:45457`.
 
 ```
 ETS2 game thread (Proton)                      background thread                 Linux / Overlay
@@ -15,8 +17,8 @@ ETS2 game thread (Proton)                      background thread                
 SDK channel callbacks ──► Snapshot (plain Copy struct)
 FrameEnd / Paused / Started / Config
         │  Mutex::try_lock (never waits)  ──►  latest snapshot ──► serde_json ──► UDP ──► 127.0.0.1:45454 (Touch Portal)
-        └─ sync_channel(1).try_send on a    ──►  wake: send now                  └──► 127.0.0.1:45455 (aigakira-scs-overlay)
-           discrete change (blinker, cruise…)    else every 1/Hz s
+        └─ sync_channel(1).try_send on a    ──►  wake: send now                  ├──► 127.0.0.1:45455 (aigakira-scs-overlay)
+           discrete change (blinker, cruise…)    else every 1/Hz s               └──► 127.0.0.1:45457 (aigakira-scs-map)
 ```
 
 Every datagram goes to each configured receiver. A UDP port can only be bound
@@ -125,7 +127,7 @@ itself**, i.e. in the same `plugins/` folder. `game.log.txt` shows the path:
 ```toml
 [udp]
 enabled = true
-targets = ["127.0.0.1:45454", "127.0.0.1:45455"]   # one or more "host:port"
+targets = ["127.0.0.1:45454", "127.0.0.1:45455", "127.0.0.1:45457"]   # one or more "host:port"
 hz = 30                                             # 1–120
 ```
 
@@ -144,7 +146,7 @@ AIGAKIRA_UDP_TARGET=127.0.0.1:45454,192.168.1.20:45454 AIGAKIRA_UDP_HZ=30 %comma
 
 | Variable              | Default (from the file)                 | Meaning |
 |-----------------------|-----------------------------------------|-----------------------------------------------|
-| `AIGAKIRA_UDP_TARGET` | `127.0.0.1:45454,127.0.0.1:45455`       | Comma-separated receivers (`host:port` / `[v6]:port`, up to 8). Each gets every datagram from its own socket. |
+| `AIGAKIRA_UDP_TARGET` | `127.0.0.1:45454,127.0.0.1:45455,127.0.0.1:45457` | Comma-separated receivers (`host:port` / `[v6]:port`, up to 8). Each gets every datagram from its own socket. |
 | `AIGAKIRA_UDP_HZ`     | `30`                                    | Periodic rate, 1–120. Discrete changes are always sent immediately. |
 
 ## Wire format (`aigakira.scs.telemetry/1`)
