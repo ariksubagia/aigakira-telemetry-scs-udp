@@ -12,9 +12,10 @@ use std::time::Duration;
 pub const ENV_TARGET: &str = "AIGAKIRA_UDP_TARGET";
 pub const ENV_HZ: &str = "AIGAKIRA_UDP_HZ";
 
-/// The Touch Portal plugin's port. Several comma-separated receivers are
-/// allowed (a UDP port can only be bound by one program).
-pub const DEFAULT_TARGET: &str = "127.0.0.1:45454";
+/// Default receivers: Touch Portal (45454) and aigakira-scs-overlay (45455).
+/// Several comma-separated receivers are allowed (a UDP port can only be bound
+/// by one program).
+pub const DEFAULT_TARGET: &str = "127.0.0.1:45454,127.0.0.1:45455";
 pub const DEFAULT_HZ: u32 = 30;
 pub const MAX_TARGETS: usize = 8;
 const MIN_HZ: u32 = 1;
@@ -125,7 +126,7 @@ mod tests {
     #[test]
     fn defaults() {
         let c = Config::from_values(None, None);
-        assert_eq!(c.targets, addrs(&["127.0.0.1:45454"]));
+        assert_eq!(c.targets, addrs(&["127.0.0.1:45454", "127.0.0.1:45455"]));
         assert_eq!(c.hz, 30);
         assert!(c.warnings.is_empty());
         let from_file = Config::from_settings(&crate::settings::UdpSettings::default());
@@ -160,7 +161,7 @@ mod tests {
     #[test]
     fn bad_values_fall_back_with_warnings() {
         let c = Config::from_values(Some("nonsense"), Some("abc"));
-        assert_eq!(c.targets, addrs(&["127.0.0.1:45454"]));
+        assert_eq!(c.targets, addrs(&["127.0.0.1:45454", "127.0.0.1:45455"]));
         assert_eq!(c.hz, DEFAULT_HZ);
         assert_eq!(c.warnings.len(), 3); // bad entry, "no valid target", bad hz
 

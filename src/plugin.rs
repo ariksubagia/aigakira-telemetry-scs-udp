@@ -17,7 +17,6 @@ use scs_sdk_plugin::{
 };
 
 use crate::config::Config;
-use crate::overlay::Overlay;
 use crate::settings;
 use crate::snapshot::{Caps, Discrete, SessionMeta, Snapshot};
 use crate::worker::{self, Link};
@@ -36,28 +35,15 @@ pub struct AigakiraPlugin {
     snap: Snapshot,
     last_discrete: Option<Discrete>,
     link: Option<Link>,
-    overlay: Option<Overlay>,
 }
 
 impl AigakiraPlugin {
     fn publish(&mut self) {
-        if let Some(o) = &self.overlay {
-            o.feed(&self.snap);
-        }
         let Some(link) = &self.link else { return };
         let discrete = self.snap.discrete();
         let changed = self.last_discrete != Some(discrete);
         self.last_discrete = Some(discrete);
         link.publish(&self.snap, changed);
-    }
-
-    /// Render-thread messages go to game.log.txt from the game thread.
-    fn flush_overlay_logs(&self, ctx: &mut PluginContext<'_>) {
-        if let Some(o) = &self.overlay {
-            for line in o.drain_logs() {
-                ctx.message(format_args!("{LOG_PREFIX} {line}"));
-            }
-        }
     }
 }
 
@@ -165,37 +151,18 @@ impl TelemetryPlugin for AigakiraPlugin {
         ctx.subscribe_optional(c::NEXT_REST_STOP)?; // ETS2 1.09; ATS 1.00
         ctx.subscribe_optional(c::GAME_TIME)?; // ETS2 1.09; ATS 1.00
 
-        // Settings file next to the plugin; created with defaults on the
-        // first start (overlay off).
+        // Settings file next to the plugin; created with defaults on the first start.
         let loaded = settings::load_or_create(settings::default_path());
         for w in &loaded.warnings {
             ctx.warning(format_args!("{LOG_PREFIX} {w}"));
         }
         let path_text = loaded.path.as_ref().map_or_else(|| "(none)".to_owned(), |p| p.display().to_string());
         if loaded.created {
-            ctx.message(format_args!(
-                "{LOG_PREFIX} created settings file {path_text}; the in-game overlay is on (set [overlay] enabled = false and restart the game to turn it off)"
-            ));
+            ctx.message(format_args!("{LOG_PREFIX} created settings file {path_text}"));
         } else {
             ctx.message(format_args!("{LOG_PREFIX} settings: {path_text}"));
         }
         let settings = loaded.settings;
-
-        // In-game overlay: only hooks the renderer when enabled.
-        if settings.overlay.enabled {
-            match Overlay::start(settings.overlay.clone(), loaded.path.clone(), meta.clone()) {
-                Ok(o) => {
-                    ctx.message(format_args!(
-                        "{LOG_PREFIX} in-game overlay enabled ({}); Ctrl+Shift+Backspace toggles edit mode",
-                        o.backend_name()
-                    ));
-                    self.overlay = Some(o);
-                }
-                Err(e) => ctx.warning(format_args!("{LOG_PREFIX} in-game overlay not started: {e}")),
-            }
-        } else {
-            ctx.message(format_args!("{LOG_PREFIX} in-game overlay disabled in settings"));
-        }
 
         if !settings.udp.enabled {
             ctx.message(format_args!("{LOG_PREFIX} UDP streaming disabled in settings"));
@@ -297,11 +264,10 @@ impl TelemetryPlugin for AigakiraPlugin {
         }
     }
 
-    fn event(&mut self, ctx: &mut PluginContext<'_>, event: TelemetryEvent<'_>) {
+    fn event(&mut self, _ctx: &mut PluginContext<'_>, event: TelemetryEvent<'_>) {
         match event {
             TelemetryEvent::FrameEnd => {
                 self.publish();
-                self.flush_overlay_logs(ctx);
             }
             TelemetryEvent::Paused => {
                 self.snap.paused = true;
@@ -332,13 +298,6 @@ impl TelemetryPlugin for AigakiraPlugin {
     }
 
     fn shutdown(&mut self, ctx: &mut PluginContext<'_>) {
-        // Unhook first: the DLL/.so is unloaded right after this returns.
-        if let Some(o) = self.overlay.take() {
-            for line in o.shutdown() {
-                ctx.message(format_args!("{LOG_PREFIX} {line}"));
-            }
-            ctx.message(format_args!("{LOG_PREFIX} in-game overlay removed"));
-        }
         if let Some(link) = self.link.take() {
             let r = link.shutdown();
             ctx.message(format_args!(

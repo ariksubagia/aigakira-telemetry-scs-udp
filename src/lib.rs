@@ -1,19 +1,16 @@
-//! Aigakira SCS telemetry: UDP JSON bridge and in-game overlay.
+#![forbid(unsafe_code)]
+//! Aigakira SCS telemetry: UDP JSON bridge.
 //!
 //! Loaded by Euro Truck Simulator 2 (or ATS) from `bin/win_x64/plugins/`
 //! (Windows build, also under Steam Proton) or `bin/linux_x64/plugins/`
 //! (native Linux build). Truck telemetry is collected on the game thread into
 //! a plain snapshot and streamed as compact JSON datagrams by a background
-//! worker thread, so the SDK callbacks never block on I/O. Optionally an
-//! overlay panel is drawn into the game's frames (see [`overlay`]).
+//! worker thread, so the SDK callbacks never block on I/O.
 //!
 //! The SDK FFI, the two loader exports and per-entry-point panic containment
-//! are provided by `scs-sdk-plugin`. Every module is `#![forbid(unsafe_code)]`
-//! except the two overlay rendering backends (`overlay::d3d11`,
-//! `overlay::glx`), which must hook the game's renderer.
+//! are provided by `scs-sdk-plugin`. Every module is `#![forbid(unsafe_code)]`.
 
 mod config;
-mod overlay;
 mod plugin;
 mod settings;
 mod snapshot;

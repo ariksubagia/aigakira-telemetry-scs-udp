@@ -15,17 +15,7 @@ name = "aigakira_telemetry_scs_udp"
 path = "src/lib.rs"
 crate-type = ["cdylib"]
 
-[workspace]
-# harness/ is a test host that loads the plugin like the game does (see
-# README "Testing the overlay"). default-members keeps plain `cargo build/test`
-# to the plugin itself.
-members = [".", "harness"]
-default-members = ["."]
-
 [dependencies]
-fontdue = "0.9.5"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
-chrono-tz = "0.10"
 # Typed, safe SCS SDK framework (AptS-1547/scs-sdk-crates). It owns the
 # scs_telemetry_init / scs_telemetry_shutdown exports, all raw FFI, and wraps
 # every foreign entry point in catch_unwind. Pinned exactly: pre-1.0 and its
@@ -33,10 +23,6 @@ chrono-tz = "0.10"
 scs-sdk-plugin = "=0.1.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-# no_std build with pure-Rust math (libm crate): with "std" tiny-skia calls the
-# system acosf, which newest glibc versions export only as GLIBC_2.43 — the
-# Linux .so would then refuse to load on older distributions.
-tiny-skia = { version = "0.12.0", default-features = false, features = ["simd", "no-std-float"] }
 toml_edit = "0.25.19"
 
 [profile.release]
@@ -50,13 +36,3 @@ panic = "unwind"
 
 [profile.dev]
 panic = "unwind"
-
-[dev-dependencies]
-tiny-skia = { version = "0.12.0", features = ["png-format"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-gl = "0.14.0"
-libc = "0.2.191"
-
-[target."cfg(windows)".dependencies]
-windows = { version = "0.62.2", features = ["Win32_Devices_HumanInterfaceDevice", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }

@@ -6,20 +6,17 @@ Windows x64 DLL for the game under **Steam Proton** (Wine sockets are native
 Linux sockets, so `127.0.0.1` reaches Linux receivers) and as a Linux `.so`
 for the **native Linux** game.
 
-It can also draw an **[in-game overlay](#in-game-overlay)**: telemetry
-boxes rendered into the game's own frames, one per item, each placed where
-you drag it in an edit mode on **Ctrl+Shift+Backspace**. Nothing
-else needs to be installed. It is **on by default**. The plugin writes a
-[settings file](#settings-file) on its first start, where you can turn it off.
+For an in-game HUD overlay, install the companion **`aigakira-scs-overlay`**
+plugin, which listens on `127.0.0.1:45455` (one of the default UDP targets).
 
 ```
-ETS2 game thread (Proton)                      background thread                 Linux
-──────────────────────────                     ─────────────────                 ─────
+ETS2 game thread (Proton)                      background thread                 Linux / Overlay
+──────────────────────────                     ─────────────────                 ───────────────
 SDK channel callbacks ──► Snapshot (plain Copy struct)
 FrameEnd / Paused / Started / Config
-        │  Mutex::try_lock (never waits)  ──►  latest snapshot ──► serde_json ──► UDP ──► receiver
-        └─ sync_channel(1).try_send on a    ──►  wake: send now                  127.0.0.1:45454
-           discrete change (blinker, cruise…)    else every 1/Hz s                (Touch Portal)
+        │  Mutex::try_lock (never waits)  ──►  latest snapshot ──► serde_json ──► UDP ──► 127.0.0.1:45454 (Touch Portal)
+        └─ sync_channel(1).try_send on a    ──►  wake: send now                  └──► 127.0.0.1:45455 (aigakira-scs-overlay)
+           discrete change (blinker, cruise…)    else every 1/Hz s
 ```
 
 Every datagram goes to each configured receiver. A UDP port can only be bound
@@ -29,10 +26,9 @@ by one program, so list several if needed.
   0.1.1, a typed, safe wrapper. Its `export_plugin!` macro generates exactly
   `scs_telemetry_init` and `scs_telemetry_shutdown`, and its runtime wraps
   **every** foreign entry point (init, each channel/event callback, shutdown)
-  in `catch_unwind`. Every module is `#![forbid(unsafe_code)]` except the two
-  overlay renderer backends, which must hook the game's graphics API and also
-  catch panics themselves. The release profile keeps `panic = "unwind"` on
-  purpose, because with `abort` that panic containment could not work.
+  in `catch_unwind`. Every module is `#![forbid(unsafe_code)]`. The release
+  profile keeps `panic = "unwind"` on purpose, because with `abort` that panic
+  containment could not work.
 * **Non-blocking:** callbacks only copy values into a struct. Handing it to the
   worker uses `try_lock` and `try_send`, so the game thread never waits on the
   worker or on the network.
@@ -63,10 +59,6 @@ ls -l target/x86_64-pc-windows-gnu/release/aigakira_telemetry_scs_udp.dll
 cargo build --release
 nm -D --defined-only target/release/libaigakira_telemetry_scs_udp.so | grep scs_
 ```
-
-The repo is a Cargo workspace. Plain `cargo build`/`cargo test` cover only the
-game plugin. `harness/` is the overlay test host (see
-[Testing the overlay](#testing-the-overlay)).
 
 `.cargo/config.toml` sets the MinGW linker and `+crt-static`, so the DLL needs
 no `libgcc_s_seh-1.dll` or `libwinpthread-1.dll`.
@@ -124,42 +116,20 @@ Restart the game after installing.
 ## Settings file
 
 On its first start the plugin creates **`aigakira_telemetry.toml` next to
-itself**, i.e. in the same `plugins/` folder. It contains comments explaining
-every value and the list of available overlay items. `game.log.txt` shows the
-path:
+itself**, i.e. in the same `plugins/` folder. `game.log.txt` shows the path:
 
 ```
-[aigakira-udp] created settings file …/bin/win_x64/plugins/aigakira_telemetry.toml; the in-game overlay is on (…)
+[aigakira-udp] created settings file …/bin/win_x64/plugins/aigakira_telemetry.toml
 ```
 
 ```toml
-[overlay]
-enabled = true           # false + restart the game = in-game overlay off
-scale = 1.0              # 0.5–3.0; 1.0 = sized for 1080p, scales with resolution
-opacity = 0.8            # 0.15–1.0
-hide_when_idle = true    # hide when no truck is active (edit mode always shows them)
-visible = true           # false = "Hide all": no boxes in game, selection and places kept
-editor = { x = 700, y = 300 }   # where you left the edit-mode control panel (written by edit mode)
-
-[overlay.boxes]          # one box per shown item: top-left corner in screen pixels
-speed = { x = 40, y = 40 }
-limit = { x = 40, y = 80 }
-gear = { x = 1700, y = 950 }
-rpm = { x = 900, y = 40, hidden = true }   # unchecked: not shown, but keeps its place
-# … delete a line to forget an item, add one to show it (or use edit mode)
-
 [udp]
 enabled = true
-targets = ["127.0.0.1:45454"]   # one or more "host:port"
-hz = 30                          # 1–120
+targets = ["127.0.0.1:45454", "127.0.0.1:45455"]   # one or more "host:port"
+hz = 30                                             # 1–120
 ```
 
-* Changing `[overlay] enabled` or anything in `[udp]` needs a game restart.
-  The other overlay values are picked up within a second while the game runs.
-* Edit mode writes its changes back into this file, keeping your comments.
-* Files from v0.3 (one panel: `x`, `y`, `items = [...]`) still load. Their
-  items become boxes stacked at the old panel position, and the next save
-  rewrites them as `[overlay.boxes]`.
+* Changing `[udp]` values needs a game restart.
 * Invalid values fall back to defaults with a warning in `game.log.txt`. If
   the file is unreadable or not valid TOML, all defaults are used.
 
@@ -172,10 +142,10 @@ in Steam: **ETS2 → Properties → Launch Options**. They override `[udp]`:
 AIGAKIRA_UDP_TARGET=127.0.0.1:45454,192.168.1.20:45454 AIGAKIRA_UDP_HZ=30 %command%
 ```
 
-| Variable              | Default (from the file) | Meaning |
-|-----------------------|-------------------|-----------------------------------------------|
-| `AIGAKIRA_UDP_TARGET` | `127.0.0.1:45454` | Comma-separated receivers (`host:port` / `[v6]:port`, up to 8). Each gets every datagram from its own socket. |
-| `AIGAKIRA_UDP_HZ`     | `30`              | Periodic rate, 1–120. Discrete changes are always sent immediately. |
+| Variable              | Default (from the file)                 | Meaning |
+|-----------------------|-----------------------------------------|-----------------------------------------------|
+| `AIGAKIRA_UDP_TARGET` | `127.0.0.1:45454,127.0.0.1:45455`       | Comma-separated receivers (`host:port` / `[v6]:port`, up to 8). Each gets every datagram from its own socket. |
+| `AIGAKIRA_UDP_HZ`     | `30`                                    | Periodic rate, 1–120. Discrete changes are always sent immediately. |
 
 ## Wire format (`aigakira.scs.telemetry/1`)
 
@@ -325,147 +295,3 @@ LOG="$HOME/.local/share/Steam/steamapps/compatdata/227300/pfx/drive_c/users/stea
   `AIGAKIRA_UDP_TARGET` value. Run `ss -ulpn | grep 45454` to confirm the
   receiver is bound. Flatpak Steam shares the host network, so loopback still
   works there.
-
-## In-game overlay
-
-The plugin draws small telemetry boxes directly into the game's frames, one per item.
-It needs no separate program, works in fullscreen, and shows up in screenshots
-and recordings.
-
-| Game build | Renderer hooked | Notes |
-|---|---|---|
-| Windows build (ETS2/ATS under Proton, or on Windows) | Direct3D 11 (`IDXGISwapChain::Present`), DXVK or native | default renderer (`[gfx] Selected rendering device 'dx11'`) |
-| Native Linux build | OpenGL / GLX (`glXSwapBuffers`) | default renderer on Linux (`[gl] …` in the log). Not available with the Vulkan renderer. |
-
-### Turning it on and off
-
-The overlay is on from the first start: the log says
-`in-game overlay enabled (Direct3D 11)` and the boxes appear once you are in a
-truck. To turn it off completely, so nothing is hooked into the game, set
-`enabled = false` under `[overlay]` in `bin/win_x64/plugins/aigakira_telemetry.toml`
-(native: `bin/linux_x64/plugins/`) and restart the game. To just hide the boxes
-for a while, use **Hide all** in edit mode.
-
-### Edit mode
-
-Every telemetry item is its own **box**, placed anywhere on screen.
-
-* Press **Ctrl+Shift+Backspace** in game to enter edit mode. Press it again
-  (or click **Done**) to leave.
-* All shown boxes stay visible as a live preview, even with no truck loaded,
-  and get a blue outline. A **control panel** appears in the middle of the
-  screen, on top of the boxes.
-* The mouse now moves the overlay's own cursor, drawn on top of everything.
-  The game ignores the mouse until you leave edit mode, so the camera and
-  menus don't react and clicks can't fall through. This works while driving
-  or in a menu. Then:
-  * **drag any box** to move it; each box moves on its own;
-  * in the control panel, **click an item** to show or hide its box. An
-    unchecked box keeps its place, so checking it again brings it back
-    exactly where it was. An item you show for the first time appears right
-    next to the panel, ready to be dragged into place. Every telemetry field is available: speed, limit, cruise, gear,
-    RPM, pedals, steering, fuel, range, consumption, blinkers, hazards,
-    brakes, retarder, engine, electrics, wipers, diff lock, lights, warnings,
-    game state and more;
-  * **drag the control panel** by its title if it covers a box;
-  * **Size −/+**, **Opacity −/+** and **No truck: hide/show** apply to all
-    boxes. They don't change the control panel itself;
-  * **Hide all / Show all** hides every box in game in one click, keeping
-    which ones are checked and where they are. While everything is hidden,
-    edit mode shows the boxes faded so you can still arrange them.
-* Every change is saved to the settings file immediately.
-
-How the mouse is taken: ETS2/ATS read the mouse through DirectInput and draw
-their own cursor, so the Windows cursor position means nothing in game. The
-overlay hooks DirectInput's `GetDeviceState`/`GetDeviceData` for mouse
-devices. While editing, it uses the game's mouse movement and left button for
-its cursor and hands the game "no movement, no buttons". Outside edit mode
-the calls pass through unchanged. If the game is not reading a DirectInput
-mouse, the overlay falls back to the Windows cursor.
-
-*Native Linux build:* edit mode still follows the X11 pointer, and clicks
-also reach the game. Use it from the pause menu.
-
-### How it works
-
-* **Windows build.** At startup the plugin creates a throw-away Direct3D 11
-  device and swap chain on a hidden window, reads the swap chain's vtable
-  (shared with the game's swap chain, e.g. DXVK's under Proton) and replaces
-  its `Present`/`Present1` entries. Each frame it draws every box (plus, in
-  edit mode, the control panel and cursor) as an alpha-blended quad from its
-  own texture, re-uploaded only when that box changed, saving and
-  restoring all pipeline state it touches. sRGB back buffers (ETS2 uses
-  `B8G8R8A8_UNORM_SRGB`) get an sRGB texture, so colours are exact. Shaders are
-  compiled with `d3dcompiler_47`, which is loaded at runtime (Proton/Wine ship
-  it).
-* **Native Linux build.** The game resolves `glXSwapBuffers` with `dlopen`
-  before plugins load, so the plugin hot-patches the start of every
-  `glXSwapBuffers` entry point (libGL's and libglvnd's libGLX) with a jump to
-  its hook, then restores the original bytes around each real call. It draws
-  with a GLSL 1.50 program and saves and restores the GL state it changes,
-  including `glClipControl` and sRGB writes. Input comes from its own XCB
-  connection, so X errors can never reach the game's Xlib error handler.
-* **Both.** Each box is rendered on the CPU (tiny-skia + fontdue, with Noto
-  Sans embedded under the SIL OFL, see [fonts/OFL.txt](fonts/OFL.txt)) and
-  re-rendered only when its content changes. It scales with the screen
-  height. Panics are contained, and on any renderer error the overlay turns
-  itself off for the session and logs why. On shutdown the hook is removed
-  and the plugin waits until no frame is inside it before the game unloads
-  the library.
-* **Off means off.** With `enabled = false` nothing is hooked.
-
-### Testing the overlay
-
-`harness/` is a fake game. It loads the real plugin through
-`scs_telemetry_init`, feeds telemetry through the SDK callbacks, renders
-frames and checks the pixels. It checks:
-
-* first-start file creation, with the overlay on by default;
-* the boxes being drawn at the right place, with
-  exact background colours;
-* game state being restored;
-* the real keyboard path (Ctrl+Shift+Backspace) opening edit mode;
-* on Windows, the fake game reads its mouse through DirectInput like ETS2. The
-  harness checks that relative mouse movement steers the overlay cursor
-  (drawn on top), that the boxes stay visible in edit mode, that dragging one
-  box saves its new position while the others stay put, and that the game
-  gets no mouse input while editing but does again afterwards;
-* unhooking, and the game continuing to present after the plugin unloads.
-
-```bash
-# native Linux / OpenGL (renders off-screen into a pbuffer)
-cargo build && cargo build -p overlay-harness
-target/debug/glx_harness target/debug/libaigakira_telemetry_scs_udp.so /tmp/overlay-out
-
-# Windows / Direct3D 11 under Wine, with Proton's DXVK like the real game
-cargo build --target x86_64-pc-windows-gnu && cargo build -p overlay-harness --target x86_64-pc-windows-gnu
-mkdir -p /tmp/winrun/plugins
-cp target/x86_64-pc-windows-gnu/debug/win_harness.exe /tmp/winrun/
-cp target/x86_64-pc-windows-gnu/debug/aigakira_telemetry_scs_udp.dll /tmp/winrun/plugins/aigakira-telemetry-scs-udp.dll
-cp "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental/files/lib/wine/dxvk/x86_64-windows/"{d3d11,dxgi}.dll /tmp/winrun/
-cd /tmp/winrun && WINEPREFIX=/tmp/winrun/prefix WINEDLLOVERRIDES="d3d11,dxgi=n,b" wine win_harness.exe 'plugins\aigakira-telemetry-scs-udp.dll' out
-```
-
-Each prints `PASS`/`FAIL` lines and writes the captured frames as `.ppm`
-images. The Windows harness opens a small window for a few seconds.
-
-### Overlay troubleshooting
-
-* **`in-game overlay not started: …`** in `game.log.txt`: the reason follows.
-  On the native build, `the game has not loaded OpenGL` means the game runs on
-  Vulkan. Switch it to OpenGL (`uset r_device "gl"` in `config.cfg`).
-* **`overlay disabled for this session: …`**: a renderer call failed. The
-  game keeps running normally; please report the message.
-* **Nothing visible:** check `enabled = true`, that you are in a truck (or set
-  `hide_when_idle = false`), and that `[overlay.boxes]` lists some items.
-  Boxes are always kept inside the screen.
-* **Edit mode does not open:** the game window must have keyboard focus. On the
-  native build the hotkey is read from X11 key codes (standard
-  evdev/libinput layout).
-* **The overlay cursor feels too fast or too slow:** it moves by the raw
-  mouse movement the game receives (your mouse DPI, plus Windows pointer
-  acceleration under Wine), independently of the game's mouse sensitivity.
-* **Conflicts:** other overlays that hook the same function (Steam overlay,
-  MangoHud, OBS game capture) normally chain fine. If something misbehaves,
-  set `enabled = false` to rule the overlay out. Don't use it with
-  TruckersMP; its anti-cheat may object to hooks.
