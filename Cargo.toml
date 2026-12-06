@@ -9,8 +9,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [lib]
-# Output file: target/x86_64-pc-windows-gnu/release/aigakira_telemetry_ets2_udp.dll
-name = "aigakira_telemetry_ets2_udp"
+# Cargo crate names use underscores; tools/build.sh and tools/install-game-plugin.sh
+# stage/install them as aigakira-telemetry-scs-udp.dll and aigakira-telemetry-scs-udp.so.
+name = "aigakira_telemetry_scs_udp"
 path = "src/lib.rs"
 crate-type = ["cdylib"]
 

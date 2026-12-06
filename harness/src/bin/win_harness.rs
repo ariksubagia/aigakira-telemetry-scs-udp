@@ -1,7 +1,7 @@
 //! Windows / Proton test of the Direct3D 11 overlay backend (run under Wine,
 //! with DXVK's d3d11/dxgi like Proton, or Wine's builtin ones).
 //!
-//!   wine win_harness.exe <aigakira_telemetry_ets2_udp.dll> <out-dir>
+//!   wine win_harness.exe <aigakira-telemetry-scs-udp.dll> <out-dir>
 //!
 //! Creates a swap chain like ETS2's (B8G8R8A8_UNORM_SRGB, discard model),
 //! puts a capture hook into the Present vtable slot *before* loading the

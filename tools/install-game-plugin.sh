@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds the telemetry plugin and installs it into every ETS2/ATS found in the
 # user's Steam libraries:
-#   * Windows game under Proton → bin/win_x64/plugins/aigakira_telemetry_ets2_udp.dll
-#   * native Linux game         → bin/linux_x64/plugins/aigakira_telemetry_ets2_udp.so
+#   * Windows game under Proton → bin/win_x64/plugins/aigakira-telemetry-scs-udp.dll
+#   * native Linux game         → bin/linux_x64/plugins/aigakira-telemetry-scs-udp.so
 #
 #   tools/install-game-plugin.sh            # build + install
 #   tools/install-game-plugin.sh --dry-run  # only show what would be done
@@ -16,11 +16,10 @@ command -v cargo >/dev/null || PATH="$HOME/.cargo/bin:$PATH"
 cd "$ROOT"
 
 if [ "$DRY" = 0 ]; then
-  cargo build --release --target x86_64-pc-windows-gnu
-  cargo build --release
+  "$ROOT/tools/build.sh"
 fi
-DLL="target/x86_64-pc-windows-gnu/release/aigakira_telemetry_ets2_udp.dll"
-SO="target/release/libaigakira_telemetry_ets2_udp.so"
+DLL="dist/aigakira-telemetry-scs-udp.dll"
+SO="dist/aigakira-telemetry-scs-udp.so"
 
 # Steam library roots (native and Flatpak Steam), plus extra ones from libraryfolders.vdf.
 LIBS=""
@@ -43,11 +42,16 @@ echo "$LIBS" | sort -u | while IFS= read -r lib; do
     seen="$seen|$real|"
     for kind in win_x64 linux_x64; do
       [ -d "$dir/$kind" ] || continue
-      if [ "$kind" = win_x64 ]; then src="$DLL"; name=aigakira_telemetry_ets2_udp.dll; else src="$SO"; name=aigakira_telemetry_ets2_udp.so; fi
+      if [ "$kind" = win_x64 ]; then
+        src="$DLL"; name=aigakira-telemetry-scs-udp.dll; old=aigakira_telemetry_ets2_udp.dll
+      else
+        src="$SO"; name=aigakira-telemetry-scs-udp.so; old=aigakira_telemetry_ets2_udp.so
+      fi
       dest="$dir/$kind/plugins/$name"
       echo "$game ($kind): $dest"
       if [ "$DRY" = 0 ]; then
         mkdir -p "$dir/$kind/plugins"
+        rm -f "$dir/$kind/plugins/$old"
         # install = new inode, safe even if the old file is still mapped by a running game
         install -m755 "$src" "$dest"
       fi

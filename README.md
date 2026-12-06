@@ -51,13 +51,17 @@ sudo pacman -S mingw-w64-gcc          # Debian/Ubuntu: sudo apt install gcc-ming
 # unit tests (run natively on Linux: JSON encoding, size bound, UDP worker)
 cargo test
 
+# build both and stage dist/aigakira-telemetry-scs-udp.{dll,so}
+tools/build.sh
+
+# or build individually:
 # the DLL (game under Proton)
 cargo build --release --target x86_64-pc-windows-gnu
-ls -l target/x86_64-pc-windows-gnu/release/aigakira_telemetry_ets2_udp.dll
+ls -l target/x86_64-pc-windows-gnu/release/aigakira_telemetry_scs_udp.dll
 
 # the .so (native Linux game); exports the same two symbols
 cargo build --release
-nm -D --defined-only target/release/libaigakira_telemetry_ets2_udp.so | grep scs_
+nm -D --defined-only target/release/libaigakira_telemetry_scs_udp.so | grep scs_
 ```
 
 The repo is a Cargo workspace. Plain `cargo build`/`cargo test` cover only the
@@ -78,7 +82,7 @@ cargo xwin build --release --target x86_64-pc-windows-msvc
 ### Verify the exported symbols and imports
 
 ```bash
-DLL=target/x86_64-pc-windows-gnu/release/aigakira_telemetry_ets2_udp.dll
+DLL=dist/aigakira-telemetry-scs-udp.dll
 
 file "$DLL"        # PE32+ executable (DLL) ... x86-64, for MS Windows
 
@@ -108,10 +112,10 @@ the directory for the platform Steam installed). Manually:
 ETS2="$HOME/.local/share/Steam/steamapps/common/Euro Truck Simulator 2"
 # Proton (Windows build of the game):
 mkdir -p "$ETS2/bin/win_x64/plugins"
-cp target/x86_64-pc-windows-gnu/release/aigakira_telemetry_ets2_udp.dll "$ETS2/bin/win_x64/plugins/"
+cp dist/aigakira-telemetry-scs-udp.dll "$ETS2/bin/win_x64/plugins/"
 # native Linux build of the game:
 mkdir -p "$ETS2/bin/linux_x64/plugins"
-cp target/release/libaigakira_telemetry_ets2_udp.so "$ETS2/bin/linux_x64/plugins/aigakira_telemetry_ets2_udp.so"
+cp dist/aigakira-telemetry-scs-udp.so "$ETS2/bin/linux_x64/plugins/"
 ```
 
 The plugin must be **inside `plugins/`**, not next to the game executable.
@@ -431,15 +435,15 @@ frames and checks the pixels. It checks:
 ```bash
 # native Linux / OpenGL (renders off-screen into a pbuffer)
 cargo build && cargo build -p overlay-harness
-target/debug/glx_harness target/debug/libaigakira_telemetry_ets2_udp.so /tmp/overlay-out
+target/debug/glx_harness target/debug/libaigakira_telemetry_scs_udp.so /tmp/overlay-out
 
 # Windows / Direct3D 11 under Wine, with Proton's DXVK like the real game
 cargo build --target x86_64-pc-windows-gnu && cargo build -p overlay-harness --target x86_64-pc-windows-gnu
 mkdir -p /tmp/winrun/plugins
 cp target/x86_64-pc-windows-gnu/debug/win_harness.exe /tmp/winrun/
-cp target/x86_64-pc-windows-gnu/debug/aigakira_telemetry_ets2_udp.dll /tmp/winrun/plugins/
+cp target/x86_64-pc-windows-gnu/debug/aigakira_telemetry_scs_udp.dll /tmp/winrun/plugins/aigakira-telemetry-scs-udp.dll
 cp "$HOME/.local/share/Steam/steamapps/common/Proton - Experimental/files/lib/wine/dxvk/x86_64-windows/"{d3d11,dxgi}.dll /tmp/winrun/
-cd /tmp/winrun && WINEPREFIX=/tmp/winrun/prefix WINEDLLOVERRIDES="d3d11,dxgi=n,b" wine win_harness.exe 'plugins\aigakira_telemetry_ets2_udp.dll' out
+cd /tmp/winrun && WINEPREFIX=/tmp/winrun/prefix WINEDLLOVERRIDES="d3d11,dxgi=n,b" wine win_harness.exe 'plugins\aigakira-telemetry-scs-udp.dll' out
 ```
 
 Each prints `PASS`/`FAIL` lines and writes the captured frames as `.ppm`

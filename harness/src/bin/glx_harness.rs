@@ -1,6 +1,6 @@
 //! Native-Linux test of the OpenGL overlay backend.
 //!
-//!   glx_harness <path/to/libaigakira_telemetry_ets2_udp.so> <out-dir>
+//!   glx_harness <path/to/libaigakira_telemetry_scs_udp.so> <out-dir>
 //!
 //! Like the native game it loads libGL with dlopen, resolves glXSwapBuffers
 //! *before* the plugin is loaded, uses a GL 3.3 core context with
