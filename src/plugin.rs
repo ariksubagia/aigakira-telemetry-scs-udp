@@ -18,7 +18,7 @@ use scs_sdk_plugin::{
 
 use crate::config::Config;
 use crate::settings;
-use crate::snapshot::{Caps, Discrete, SessionMeta, Snapshot};
+use crate::snapshot::{Caps, Discrete, FixedStr, JobInfo, SessionMeta, Snapshot};
 use crate::worker::{self, Link};
 
 const LOG_PREFIX: &str = "[aigakira-udp]";
@@ -134,6 +134,7 @@ impl TelemetryPlugin for AigakiraPlugin {
         ctx.subscribe(t::OIL_PRESSURE_WARNING)?;
         ctx.subscribe(t::WATER_TEMPERATURE_WARNING)?;
         ctx.subscribe(t::BATTERY_VOLTAGE_WARNING)?;
+        ctx.subscribe(t::WORLD_PLACEMENT)?;
 
         // Version-gated channels: optional (skipped on older schemas / ATS).
         ctx.subscribe_optional(t::DISPLAYED_GEAR)?; // ETS2 1.11
@@ -197,6 +198,17 @@ impl TelemetryPlugin for AigakiraPlugin {
 
     fn channel(&mut self, _ctx: &mut PluginContext<'_>, update: ChannelUpdate<'_>) {
         let s = &mut self.snap;
+        if update.is(t::WORLD_PLACEMENT) {
+            if let Some(p) = update.value(t::WORLD_PLACEMENT) {
+                s.pos_x = p.position.x;
+                s.pos_y = p.position.y;
+                s.pos_z = p.position.z;
+                s.pos_heading = p.orientation.heading;
+                s.pos_pitch = p.orientation.pitch;
+                s.pos_roll = p.orientation.roll;
+            }
+            return;
+        }
         // Each arm decodes with the channel's own typed descriptor, so a field
         // whose Rust type differs from the SDK type fails to compile.
         macro_rules! route {
@@ -290,6 +302,42 @@ impl TelemetryPlugin for AigakiraPlugin {
                     s.rpm_limit = cfg.get(attr::RPM_LIMIT).unwrap_or(0.0);
                 } else {
                     self.snap.truck_present = false;
+                }
+                self.publish();
+            }
+            TelemetryEvent::Configuration(cfg) if cfg.is(ids::JOB) => {
+                let s = &mut self.snap;
+                s.job_rev = s.job_rev.wrapping_add(1);
+                if cfg.has_attributes() {
+                    fn cstr<const N: usize>(v: Option<&std::ffi::CStr>) -> FixedStr<N> {
+                        v.map(|c| FixedStr::from_str_trunc(&c.to_string_lossy()))
+                            .unwrap_or(FixedStr::EMPTY)
+                    }
+                    s.job_present = true;
+                    s.job = JobInfo {
+                        src_city: cstr(cfg.get(attr::SOURCE_CITY)),
+                        src_city_id: cstr(cfg.get(attr::SOURCE_CITY_ID)),
+                        src_company: cstr(cfg.get(attr::SOURCE_COMPANY)),
+                        src_company_id: cstr(cfg.get(attr::SOURCE_COMPANY_ID)),
+                        dst_city: cstr(cfg.get(attr::DESTINATION_CITY)),
+                        dst_city_id: cstr(cfg.get(attr::DESTINATION_CITY_ID)),
+                        dst_company: cstr(cfg.get(attr::DESTINATION_COMPANY)),
+                        dst_company_id: cstr(cfg.get(attr::DESTINATION_COMPANY_ID)),
+                        cargo: cstr(cfg.get(attr::CARGO)),
+                        cargo_id: cstr(cfg.get(attr::CARGO_ID)),
+                        cargo_mass_kg: cfg.get(attr::CARGO_MASS).unwrap_or(0.0),
+                        cargo_unit_mass_kg: cfg.get(attr::CARGO_UNIT_MASS).unwrap_or(0.0),
+                        cargo_unit_count: cfg.get(attr::CARGO_UNIT_COUNT).unwrap_or(0),
+                        cargo_loaded: cfg.get(attr::IS_CARGO_LOADED).unwrap_or(false),
+                        income: cfg.get(attr::INCOME).unwrap_or(0),
+                        delivery_min: cfg.get(attr::DELIVERY_TIME).unwrap_or(0),
+                        planned_km: cfg.get(attr::PLANNED_DISTANCE_KM).unwrap_or(0),
+                        market: cstr(cfg.get(attr::JOB_MARKET)),
+                        special: cfg.get(attr::SPECIAL_JOB).unwrap_or(false),
+                    };
+                } else {
+                    s.job_present = false;
+                    s.job = JobInfo::default();
                 }
                 self.publish();
             }

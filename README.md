@@ -32,9 +32,9 @@ by one program, so list several if needed.
 * **Non-blocking:** callbacks only copy values into a struct. Handing it to the
   worker uses `try_lock` and `try_send`, so the game thread never waits on the
   worker or on the network.
-* **Compact and checked:** the worst-case datagram is about 1280 bytes and a
-  normal one is about 950 (unit-tested `< 1400`). Every datagram carries `schema`,
-  `seq`, `sid` and `age_ms`.
+* **Compact and checked:** a normal datagram is about 950–1350 bytes
+  (unit-tested `< 3072` even in the worst case with all job/cargo strings maxed out).
+  Every datagram carries `schema`, `seq`, `sid` and `age_ms`.
 
 ## Build (Windows DLL for Proton, Linux .so for the native game)
 
@@ -167,6 +167,12 @@ One JSON object per datagram (whitespace added here):
            "aux_front":0,"aux_roof":0},
  "warn":{"air":false,"air_emerg":false,"oil":false,"water":false,"battery":false,"adblue":false},
  "nav":{"limit_kmh":80.0,"distance_km":42.7,"eta_real_s":3600.0,"eta_at_ms":1763581200123},
+ "pos":{"x":12345.67,"y":42.15,"z":-8901.23,"heading":0.25,"pitch":0.0,"roll":0.0},
+ "job":{"src_city":"Berlin","src_city_id":"berlin","src_company":"Tradeaux","src_company_id":"tradeaux",
+        "dst_city":"Paris","dst_city_id":"paris","dst_company":"Stokes","dst_company_id":"stokes",
+        "cargo":"Electronics","cargo_id":"electronics","cargo_mass_kg":12500.0,"cargo_unit_mass_kg":1250.0,
+        "cargo_unit_count":10,"cargo_loaded":true,"income":15420,"delivery_min":2880,"planned_km":1050,
+        "market":"freight_market","special":false},
  "game_time_min":1470,"rest_stop_min":275}
 ```
 
@@ -188,6 +194,8 @@ One JSON object per datagram (whitespace added here):
 | `nav.distance_km` | Remaining distance to the active navigation target, in km (typically the job destination); `null` when unsupported (ETS2 before schema 1.12). |
 | `nav.eta_real_s` | Estimated real seconds remaining, derived from the Route Advisor ETA divided by `local.scale`; scale defaults to 1 on 1:1 maps where the SDK omits it. |
 | `nav.eta_at_ms` | Estimated Unix arrival timestamp in milliseconds, null while paused or when no ETA is available. It targets the active navigation destination. |
+| `pos` | Truck world coordinates (`x`, `y`, `z` in metres) and orientation (`heading`, `pitch`, `roll`) from `truck.world.placement`. |
+| `job` | Active job metadata (`src_*` departure city/company, `dst_*` destination city/company, `cargo*`, `income`, `delivery_min`, `planned_km`, `market`, `special`), or `null` when no job is active. |
 | `lights.aux_*` | `0` = off, `1` = dimmed, `2` = full. |
 | `null` values | The channel doesn't exist in the running game's telemetry schema (e.g. `hazard` before ETS2 schema 1.17, `adblue` in ATS). |
 

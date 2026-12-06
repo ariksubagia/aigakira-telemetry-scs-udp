@@ -16,7 +16,7 @@ import sys
 import time
 
 SCHEMA = "aigakira.scs.telemetry/1"
-MAX_DATAGRAM = 1400
+MAX_DATAGRAM = 3072
 STALE_MS = 1000
 
 

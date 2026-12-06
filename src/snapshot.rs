@@ -42,17 +42,88 @@
 //! | local_scale          | common.local.scale (when provided) | f32 | simulated seconds per real second; defaults to 1 |
 //! | rest_stop_min        | common.rest.stop (ETS2 1.09+, ATS 1.00+) | i32 | in-game minutes until next rest stop |
 //! | game_time_min        | common.game.time (ETS2 1.09+, ATS 1.00+) | u32 | in-game minutes since first day |
+//! | world_pos / heading  | truck.world.placement                | DPlacement | world (x, y, z) m & orientation |
 //!
 //! Truck configuration attributes (configuration id `truck`):
 //! `fuel.capacity` f32, `retarder.steps` u32, `gears.forward` u32,
 //! `gears.reverse` u32, `rpm.limit` f32.
+//!
+//! Job configuration attributes (configuration id `job`, ETS2 1.09+, ATS 1.00+):
+//! `source.city`, `source.city.id`, `source.company`, `source.company.id`,
+//! `destination.city`, `destination.city.id`, `destination.company`, `destination.company.id`,
+//! `cargo`, `cargo.id`, `cargo.mass`, `cargo.unit.mass`, `cargo.unit.count`,
+//! `cargo.loaded`, `income`, `delivery.time`, `planned_distance.km`, `job.market`, `is.special.job`.
 
 use serde::Serialize;
 
 /// Wire schema identifier. Bump the trailing number on breaking changes.
 pub const SCHEMA: &str = "aigakira.scs.telemetry/1";
-/// Hard ceiling for one datagram (fits a 1500-byte Ethernet MTU).
-pub const MAX_DATAGRAM: usize = 1400;
+/// Hard ceiling for one datagram (normal packets stay under 1400 bytes;
+/// worst-case with all 11 job/cargo strings maxed out fits under 3072 bytes).
+pub const MAX_DATAGRAM: usize = 3072;
+
+/// Copy-able fixed-capacity UTF-8 string so `Snapshot` stays `Copy` and the
+/// game thread never allocates when publishing frames.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FixedStr<const N: usize> {
+    buf: [u8; N],
+    len: u8,
+}
+
+impl<const N: usize> Default for FixedStr<N> {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl<const N: usize> std::fmt::Debug for FixedStr<N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("FixedStr").field(&self.as_str()).finish()
+    }
+}
+
+impl<const N: usize> FixedStr<N> {
+    pub const EMPTY: Self = Self { buf: [0; N], len: 0 };
+
+    pub fn from_str_trunc(s: &str) -> Self {
+        let max = N.min(u8::MAX as usize);
+        let mut end = s.len().min(max);
+        while end > 0 && !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut buf = [0u8; N];
+        buf[..end].copy_from_slice(&s.as_bytes()[..end]);
+        Self { buf, len: end as u8 }
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+    }
+}
+
+/// Active job metadata from the `job` configuration event.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JobInfo {
+    pub src_city: FixedStr<64>,
+    pub src_city_id: FixedStr<48>,
+    pub src_company: FixedStr<64>,
+    pub src_company_id: FixedStr<48>,
+    pub dst_city: FixedStr<64>,
+    pub dst_city_id: FixedStr<48>,
+    pub dst_company: FixedStr<64>,
+    pub dst_company_id: FixedStr<48>,
+    pub cargo: FixedStr<64>,
+    pub cargo_id: FixedStr<48>,
+    pub cargo_mass_kg: f32,
+    pub cargo_unit_mass_kg: f32,
+    pub cargo_unit_count: u32,
+    pub cargo_loaded: bool,
+    pub income: u64,
+    pub delivery_min: u32,
+    pub planned_km: u32,
+    pub market: FixedStr<32>,
+    pub special: bool,
+}
 
 /// Which version-gated channels the running game schema provides.
 /// Unavailable channels are emitted as JSON `null` rather than a fake value.
@@ -150,6 +221,19 @@ pub struct Snapshot {
     pub local_scale: f32,
     pub rest_stop_min: i32,
     pub game_time_min: u32,
+
+    // world placement
+    pub pos_x: f64,
+    pub pos_y: f64,
+    pub pos_z: f64,
+    pub pos_heading: f32,
+    pub pos_pitch: f32,
+    pub pos_roll: f32,
+
+    // active job (departure, destination, cargo)
+    pub job_present: bool,
+    pub job_rev: u32,
+    pub job: JobInfo,
 }
 
 impl Default for Snapshot {
@@ -218,6 +302,35 @@ impl Snapshot {
             local_scale: 1.0,
             rest_stop_min: 0,
             game_time_min: 0,
+            pos_x: 0.0,
+            pos_y: 0.0,
+            pos_z: 0.0,
+            pos_heading: 0.0,
+            pos_pitch: 0.0,
+            pos_roll: 0.0,
+            job_present: false,
+            job_rev: 0,
+            job: JobInfo {
+                src_city: FixedStr::EMPTY,
+                src_city_id: FixedStr::EMPTY,
+                src_company: FixedStr::EMPTY,
+                src_company_id: FixedStr::EMPTY,
+                dst_city: FixedStr::EMPTY,
+                dst_city_id: FixedStr::EMPTY,
+                dst_company: FixedStr::EMPTY,
+                dst_company_id: FixedStr::EMPTY,
+                cargo: FixedStr::EMPTY,
+                cargo_id: FixedStr::EMPTY,
+                cargo_mass_kg: 0.0,
+                cargo_unit_mass_kg: 0.0,
+                cargo_unit_count: 0,
+                cargo_loaded: false,
+                income: 0,
+                delivery_min: 0,
+                planned_km: 0,
+                market: FixedStr::EMPTY,
+                special: false,
+            },
         }
     }
 
@@ -272,6 +385,7 @@ impl Snapshot {
             self.warn_water,
             self.warn_battery,
             self.warn_adblue,
+            self.job_present,
         ];
         let bits = flags
             .iter()
@@ -284,6 +398,7 @@ impl Snapshot {
             retarder_level: self.retarder_level,
             light_aux: (self.light_aux_front, self.light_aux_roof),
             cruise_kmh: kmh_whole(self.cruise_ms),
+            job_rev: self.job_rev,
         }
     }
 }
@@ -296,6 +411,7 @@ pub struct Discrete {
     retarder_level: u32,
     light_aux: (u32, u32),
     cruise_kmh: i32,
+    job_rev: u32,
 }
 
 /// Per-session values that never change between datagrams.
@@ -349,7 +465,42 @@ struct Wire<'a> {
     lights: Lights,
     warn: Warnings,
     nav: Nav,
+    pos: Position,
+    job: Option<JobWire<'a>>,
     rest_stop_min: Option<i32>,
+}
+
+#[derive(Serialize)]
+struct Position {
+    x: f64,
+    y: f64,
+    z: f64,
+    heading: f32,
+    pitch: f32,
+    roll: f32,
+}
+
+#[derive(Serialize)]
+struct JobWire<'a> {
+    src_city: &'a str,
+    src_city_id: &'a str,
+    src_company: &'a str,
+    src_company_id: &'a str,
+    dst_city: &'a str,
+    dst_city_id: &'a str,
+    dst_company: &'a str,
+    dst_company_id: &'a str,
+    cargo: &'a str,
+    cargo_id: &'a str,
+    cargo_mass_kg: f32,
+    cargo_unit_mass_kg: f32,
+    cargo_unit_count: u32,
+    cargo_loaded: bool,
+    income: u64,
+    delivery_min: u32,
+    planned_km: u32,
+    market: &'a str,
+    special: bool,
 }
 
 #[derive(Serialize)]
@@ -446,6 +597,15 @@ fn num(x: f32, decimals: i32) -> f32 {
     }
     let scale = 10f32.powi(decimals);
     let v = (x.clamp(-1.0e6, 1.0e6) * scale).round() / scale;
+    if v == 0.0 || !v.is_finite() { 0.0 } else { v }
+}
+
+fn num_f64(x: f64, decimals: i32) -> f64 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let scale = 10f64.powi(decimals);
+    let v = (x.clamp(-1.0e8, 1.0e8) * scale).round() / scale;
     if v == 0.0 || !v.is_finite() { 0.0 } else { v }
 }
 
@@ -595,6 +755,35 @@ pub fn encode(snapshot: &Snapshot, meta: &SessionMeta, env: Envelope) -> Vec<u8>
             eta_at_ms,
             limit_kmh: opt(c.navigation, kmh(s.nav_speed_limit_ms)),
         },
+        pos: Position {
+            x: num_f64(s.pos_x, 2),
+            y: num_f64(s.pos_y, 2),
+            z: num_f64(s.pos_z, 2),
+            heading: num(s.pos_heading, 4),
+            pitch: num(s.pos_pitch, 4),
+            roll: num(s.pos_roll, 4),
+        },
+        job: s.job_present.then(|| JobWire {
+            src_city: s.job.src_city.as_str(),
+            src_city_id: s.job.src_city_id.as_str(),
+            src_company: s.job.src_company.as_str(),
+            src_company_id: s.job.src_company_id.as_str(),
+            dst_city: s.job.dst_city.as_str(),
+            dst_city_id: s.job.dst_city_id.as_str(),
+            dst_company: s.job.dst_company.as_str(),
+            dst_company_id: s.job.dst_company_id.as_str(),
+            cargo: s.job.cargo.as_str(),
+            cargo_id: s.job.cargo_id.as_str(),
+            cargo_mass_kg: num(s.job.cargo_mass_kg, 1),
+            cargo_unit_mass_kg: num(s.job.cargo_unit_mass_kg, 1),
+            cargo_unit_count: s.job.cargo_unit_count,
+            cargo_loaded: s.job.cargo_loaded,
+            income: s.job.income,
+            delivery_min: s.job.delivery_min,
+            planned_km: s.job.planned_km,
+            market: s.job.market.as_str(),
+            special: s.job.special,
+        }),
         rest_stop_min: opt(c.rest_stop, s.rest_stop_min),
     };
 
@@ -684,6 +873,34 @@ mod tests {
         s.reverse_gears = u32::MAX;
         s.light_aux_front = u32::MAX;
         s.light_aux_roof = u32::MAX;
+        s.pos_x = -99_999_999.99;
+        s.pos_y = -99_999_999.99;
+        s.pos_z = -99_999_999.99;
+        s.pos_heading = -0.1234;
+        s.pos_pitch = -0.1234;
+        s.pos_roll = -0.1234;
+        s.job_present = true;
+        s.job = JobInfo {
+            src_city: FixedStr::from_str_trunc(&"S".repeat(64)),
+            src_city_id: FixedStr::from_str_trunc(&"s".repeat(48)),
+            src_company: FixedStr::from_str_trunc(&"C".repeat(64)),
+            src_company_id: FixedStr::from_str_trunc(&"c".repeat(48)),
+            dst_city: FixedStr::from_str_trunc(&"D".repeat(64)),
+            dst_city_id: FixedStr::from_str_trunc(&"d".repeat(48)),
+            dst_company: FixedStr::from_str_trunc(&"K".repeat(64)),
+            dst_company_id: FixedStr::from_str_trunc(&"k".repeat(48)),
+            cargo: FixedStr::from_str_trunc(&"G".repeat(64)),
+            cargo_id: FixedStr::from_str_trunc(&"g".repeat(48)),
+            cargo_mass_kg: f,
+            cargo_unit_mass_kg: f,
+            cargo_unit_count: u32::MAX,
+            cargo_loaded: false,
+            income: u64::MAX,
+            delivery_min: u32::MAX,
+            planned_km: u32::MAX,
+            market: FixedStr::from_str_trunc(&"m".repeat(32)),
+            special: false,
+        };
         // longest bool spelling everywhere
         s.fuel_warning = false;
 
@@ -791,6 +1008,57 @@ mod tests {
         let v = parse(&encode(&s, &meta(), e));
         assert_eq!(v["nav"]["eta_real_s"], 3_600.0);
         assert!(v["nav"]["eta_at_ms"].is_null());
+    }
+
+    #[test]
+    fn job_and_position_encode_and_truncate_utf8_safely() {
+        let mut s = Snapshot::new(ALL_CAPS);
+        s.truck_present = true;
+        s.paused = false;
+        s.pos_x = 1234.567;
+        s.pos_y = 42.1;
+        s.pos_z = -9876.543;
+        s.pos_heading = 0.25;
+        s.job_present = true;
+        s.job = JobInfo {
+            src_city: FixedStr::from_str_trunc("München"),
+            src_city_id: FixedStr::from_str_trunc("munich"),
+            src_company: FixedStr::from_str_trunc("Tradeaux"),
+            src_company_id: FixedStr::from_str_trunc("tradeaux"),
+            dst_city: FixedStr::from_str_trunc("Paris"),
+            dst_city_id: FixedStr::from_str_trunc("paris"),
+            dst_company: FixedStr::from_str_trunc("Stokes"),
+            dst_company_id: FixedStr::from_str_trunc("stokes"),
+            cargo: FixedStr::from_str_trunc("Electronics"),
+            cargo_id: FixedStr::from_str_trunc("electronics"),
+            cargo_mass_kg: 12_500.0,
+            cargo_unit_mass_kg: 1_250.0,
+            cargo_unit_count: 10,
+            cargo_loaded: true,
+            income: 15_420,
+            delivery_min: 2_880,
+            planned_km: 1_050,
+            market: FixedStr::from_str_trunc("freight_market"),
+            special: false,
+        };
+        let v = parse(&encode(&s, &meta(), env()));
+        assert_eq!(v["pos"]["x"], 1234.57);
+        assert_eq!(v["pos"]["z"], -9876.54);
+        assert_eq!(v["job"]["src_city"], "München");
+        assert_eq!(v["job"]["dst_city"], "Paris");
+        assert_eq!(v["job"]["cargo"], "Electronics");
+        assert_eq!(v["job"]["cargo_mass_kg"], 12_500.0);
+        assert_eq!(v["job"]["income"], 15_420);
+
+        // UTF-8 multibyte truncation never panics or splits a char
+        let long_utf8 = "ä".repeat(50); // 100 bytes
+        let trunc = FixedStr::<64>::from_str_trunc(&long_utf8);
+        assert_eq!(trunc.as_str().len(), 64);
+
+        // No job -> null
+        s.job_present = false;
+        let v = parse(&encode(&s, &meta(), env()));
+        assert!(v["job"].is_null());
     }
 
     #[test]
