@@ -6,7 +6,8 @@ plugin, udp_listen.py) can be tested without running ETS2.
     python3 tools/fake_game.py --port 50000 --hz 10
 
 Speed ramps 0..120 km/h, gears follow speed, the right blinker toggles every
-5 s, hazards every 13 s, cruise is on above 60 km/h. Ctrl+C sends a final
+5 s, hazards every 13 s, cruise is on above 60 km/h. Gameplay events (toll,
+fine, ferry, delivery) follow each other every 10 s. Ctrl+C sends a final
 alive=false datagram, like the real game plugin on exit.
 """
 import argparse
@@ -17,6 +18,24 @@ import socket
 import time
 
 SCHEMA = "aigakira.scs.telemetry/1"
+
+
+EVENTS = [
+    {"type": "player.tollgate.paid", "amount": 12},
+    {"type": "player.fined", "offence": "speeding", "amount": 550},
+    {"type": "player.use.ferry", "amount": 402, "src": "Rostock", "src_id": "rostock", "dst": "Trelleborg",
+     "dst_id": "trelleborg"},
+    {"type": "job.delivered", "revenue": 15420, "xp": 812, "distance_km": 1050.4, "time_min": 930,
+     "cargo_damage": 0.0213, "auto_park": False, "auto_load": True},
+]
+
+
+def events(t, now_ms):
+    """One event every 10 s, repeated for 5 s like the game plugin does."""
+    n, since = int(t // 10), t % 10
+    if n == 0 or since >= 5:
+        return []
+    return [{"id": n, "ts": now_ms - int(since * 1000), "game_time_min": 1470 + n * 10, **EVENTS[(n - 1) % len(EVENTS)]}]
 
 
 def payload(seq, sid, t, alive=True):
@@ -42,7 +61,7 @@ def payload(seq, sid, t, alive=True):
     eta_real_s = round(rem_km * 14.0, 1)
     now_ms = int(time.time() * 1000)
     return {
-        "schema": SCHEMA, "seq": seq, "sid": sid, "ts": now_ms, "age_ms": 5,
+        "schema": SCHEMA, "schema_rev": 2, "seq": seq, "sid": sid, "ts": now_ms, "age_ms": 5,
         "alive": alive, "game": "ets2", "game_ver": "1.18", "paused": False, "truck": True,
         "drive": {"speed_ms": round(kmh / 3.6, 2), "speed_kmh": kmh, "rpm": round(900 + kmh * 8),
                   "rpm_max": 2500.0, "gear": gear, "dgear": gear, "gear_label": str(gear),
@@ -70,7 +89,13 @@ def payload(seq, sid, t, alive=True):
             "x": pos_x, "y": 42.0, "z": pos_z,
             "heading": scs_heading, "pitch": 0.0, "roll": 0.0,
         },
+        "game_time_min": 1470 + int(t), "rest_stop_min": 275, "mandatory_break_min": 120, "mp_offset_min": 0,
+        "bus": None,
+        "over": {"ceiling_kmh": 100.0, "grace_s": 10.0, "run_s": 0.0, "total_s": 0.0, "counted_s": 0.0,
+                 "max_kmh": 120.0},
+        "events": events(t, now_ms),
         "job": {
+            "kind": "freight",
             "src_city": "Berlin", "src_city_id": "berlin",
             "src_company": "Tradeaux", "src_company_id": "tradeaux",
             "dst_city": "Paris", "dst_city_id": "paris",

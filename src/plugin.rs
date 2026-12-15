@@ -6,19 +6,24 @@
 //! to the worker with non-blocking primitives; no I/O, no allocation on the
 //! per-channel path.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use scs_sdk_plugin::sdk::channels::{common as c, truck as t};
 use scs_sdk_plugin::sdk::configuration::{attributes as attr, ids};
-use scs_sdk_plugin::sdk::{TelemetryApiVersion, game};
+use scs_sdk_plugin::sdk::gameplay::{attributes as ga, events as ge};
+use scs_sdk_plugin::sdk::{Attribute, ChannelFlags, SdkIndex, SdkValue, StringValue, TelemetryApiVersion, game};
 use scs_sdk_plugin::{
-    ChannelUpdate, Game, GameCompatibility, PluginCompatibility, PluginContext, PluginMetadata,
+    ChannelUpdate, ConfigurationEvent, Game, GameCompatibility, GameplayEvent, PluginCompatibility, PluginContext, PluginMetadata,
     PluginResult, TelemetryEvent, TelemetryEventKind, TelemetryPlugin,
 };
 
 use crate::config::Config;
-use crate::settings;
-use crate::snapshot::{Caps, Discrete, FixedStr, JobInfo, SessionMeta, Snapshot};
+use crate::events::{Cancelled, Crossing, EventKind, Finished};
+use crate::overspeed::{FrameClock, Overspeed};
+use crate::panics;
+use crate::sdk_ext as ext;
+use crate::settings::{self, TrackingSettings};
+use crate::snapshot::{BusJob, Caps, Discrete, FixedStr, JobInfo, JobKind, SessionMeta, Snapshot};
 use crate::worker::{self, Link};
 
 const LOG_PREFIX: &str = "[aigakira-udp]";
@@ -35,6 +40,9 @@ pub struct AigakiraPlugin {
     snap: Snapshot,
     last_discrete: Option<Discrete>,
     link: Option<Link>,
+    clock: FrameClock,
+    /// Game time that passed up to the frame being collected.
+    step_us: u64,
 }
 
 impl AigakiraPlugin {
@@ -42,16 +50,159 @@ impl AigakiraPlugin {
         let Some(link) = &self.link else { return };
         let discrete = self.snap.discrete();
         let changed = self.last_discrete != Some(discrete);
-        self.last_discrete = Some(discrete);
-        link.publish(&self.snap, changed);
+        if link.publish(&self.snap, changed) {
+            self.last_discrete = Some(discrete);
+        }
+    }
+
+    fn job(&mut self, cfg: ConfigurationEvent<'_>, kind: JobKind) {
+        let s = &mut self.snap;
+        if cfg.has_attributes() {
+            s.job_present = true;
+            s.job = job_info(cfg, kind);
+        } else if !s.job_present || s.job.kind == kind {
+            s.job_present = false;
+            s.job = JobInfo::default();
+        } else {
+            // "No car job" while a freight job runs (or the other way round).
+            return;
+        }
+        s.job_rev = s.job_rev.wrapping_add(1);
+        self.publish();
     }
 }
 
+#[allow(clippy::cast_possible_truncation)] // only needs to differ between sessions
 fn session_id() -> u32 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.subsec_nanos() ^ (d.as_secs() as u32));
     nanos ^ std::process::id().rotate_left(16)
+}
+
+#[allow(clippy::cast_possible_truncation)] // settings are at most 300, f32 is plenty
+fn overspeed(t: &TrackingSettings, game: Game) -> Overspeed {
+    let ceiling_ms = match game {
+        Game::EuroTruckSimulator2 => t.ceiling_ets2_kmh / 3.6,
+        Game::AmericanTruckSimulator => t.ceiling_ats_mph * 0.447_04,
+        Game::Other => 0.0,
+    };
+    let grace = Duration::try_from_secs_f64(t.grace_s).unwrap_or_default();
+    Overspeed::new(ceiling_ms as f32, u64::try_from(grace.as_micros()).unwrap_or(u64::MAX))
+}
+
+fn fixed<const N: usize>(v: Option<&std::ffi::CStr>) -> FixedStr<N> {
+    v.map_or(FixedStr::EMPTY, |c| FixedStr::from_str_trunc(&c.to_string_lossy()))
+}
+
+/// `job` and `car_job` share most attributes; missing ones stay empty.
+fn job_info(cfg: ConfigurationEvent<'_>, kind: JobKind) -> JobInfo {
+    let market = match kind {
+        JobKind::Freight => attr::JOB_MARKET,
+        JobKind::Car => ext::CAR_JOB_MARKET,
+    };
+    JobInfo {
+        kind,
+        src_city: fixed(cfg.get(attr::SOURCE_CITY)),
+        src_city_id: fixed(cfg.get(attr::SOURCE_CITY_ID)),
+        src_company: fixed(cfg.get(attr::SOURCE_COMPANY)),
+        src_company_id: fixed(cfg.get(attr::SOURCE_COMPANY_ID)),
+        dst_city: fixed(cfg.get(attr::DESTINATION_CITY)),
+        dst_city_id: fixed(cfg.get(attr::DESTINATION_CITY_ID)),
+        dst_company: fixed(cfg.get(attr::DESTINATION_COMPANY)),
+        dst_company_id: fixed(cfg.get(attr::DESTINATION_COMPANY_ID)),
+        cargo: fixed(cfg.get(attr::CARGO)),
+        cargo_id: fixed(cfg.get(attr::CARGO_ID)),
+        cargo_mass_kg: cfg.get(attr::CARGO_MASS).unwrap_or(0.0),
+        cargo_unit_mass_kg: cfg.get(attr::CARGO_UNIT_MASS).unwrap_or(0.0),
+        cargo_unit_count: cfg.get(attr::CARGO_UNIT_COUNT).unwrap_or(0),
+        cargo_loaded: cfg.get(attr::IS_CARGO_LOADED).unwrap_or(false),
+        income: cfg.get(attr::INCOME).unwrap_or(0),
+        delivery_min: cfg.get(attr::DELIVERY_TIME).unwrap_or(0),
+        planned_km: cfg.get(attr::PLANNED_DISTANCE_KM).unwrap_or(0),
+        market: fixed(cfg.get(market)),
+        special: cfg.get(attr::SPECIAL_JOB).unwrap_or(false),
+    }
+}
+
+fn bus_job(cfg: ConfigurationEvent<'_>) -> BusJob {
+    let stage = cfg.get(ext::BUS_STAGES_CURRENT).unwrap_or(0);
+    let now = SdkIndex::new(stage);
+    let prev = stage.checked_sub(1).and_then(SdkIndex::new);
+    fn at<'a, T: SdkValue>(
+        cfg: ConfigurationEvent<'a>,
+        i: Option<SdkIndex>,
+        a: Attribute<T>,
+    ) -> Option<T::Decoded<'a>> {
+        cfg.get_at(a, i?)
+    }
+    BusJob {
+        stages: cfg.get(ext::BUS_STAGES_COUNT).unwrap_or(0),
+        stage,
+        market: fixed(cfg.get(ext::BUS_JOB_MARKET)),
+        income: cfg.get(attr::INCOME),
+        planned_km: cfg.get(attr::PLANNED_DISTANCE_KM),
+        src: fixed(at(cfg, now, ext::SOURCE_STOP_NAME)),
+        src_id: fixed(at(cfg, now, ext::SOURCE_STOP_ID)),
+        dst: fixed(at(cfg, now, ext::DESTINATION_STOP_NAME)),
+        dst_id: fixed(at(cfg, now, ext::DESTINATION_STOP_ID)),
+        departure_min: at(cfg, now, ext::DEPARTURE_PLANNED),
+        departed_min: at(cfg, now, ext::DEPARTURE_ACTUAL),
+        arrival_min: at(cfg, now, ext::ARRIVAL_PLANNED),
+        arrived_min: at(cfg, now, ext::ARRIVAL_ACTUAL),
+        passengers_in: at(cfg, now, ext::PASSENGERS_IN),
+        passengers_out: at(cfg, now, ext::PASSENGERS_OUT),
+        prev_arrival_min: at(cfg, prev, ext::ARRIVAL_PLANNED),
+        prev_arrived_min: at(cfg, prev, ext::ARRIVAL_ACTUAL),
+    }
+}
+
+fn event_kind(e: GameplayEvent<'_>) -> EventKind {
+    fn text<const N: usize>(e: GameplayEvent<'_>, a: Attribute<StringValue>) -> FixedStr<N> {
+        fixed(e.get(a))
+    }
+    let finished = || Finished {
+        revenue: e.get(ga::REVENUE),
+        xp: e.get(ga::EARNED_XP),
+        distance_km: e.get(ga::DISTANCE_KM),
+        time_min: e.get(ga::DELIVERY_TIME),
+        cargo_damage: e.get(ga::CARGO_DAMAGE),
+        vehicle_damage: e.get(ext::VEHICLE_DAMAGE),
+        satisfaction: e.get(ext::PASSENGER_SATISFACTION),
+        auto_park: e.get(ga::AUTO_PARK_USED),
+        auto_load: e.get(ga::AUTO_LOAD_USED),
+    };
+    let cancelled = || Cancelled { penalty: e.get(ga::CANCEL_PENALTY) };
+    let crossing = || Crossing {
+        amount: e.get(ga::PAY_AMOUNT),
+        src: text(e, ga::SOURCE_NAME),
+        src_id: text(e, ga::SOURCE_ID),
+        dst: text(e, ga::TARGET_NAME),
+        dst_id: text(e, ga::TARGET_ID),
+    };
+    if e.is(ge::JOB_DELIVERED) {
+        EventKind::JobDelivered(finished())
+    } else if e.is(ge::JOB_CANCELLED) {
+        EventKind::JobCancelled(cancelled())
+    } else if e.is(ext::CAR_JOB_DELIVERED) {
+        EventKind::CarJobDelivered(finished())
+    } else if e.is(ext::CAR_JOB_CANCELLED) {
+        EventKind::CarJobCancelled(cancelled())
+    } else if e.is(ext::BUS_JOB_COMPLETED) {
+        EventKind::BusJobCompleted(finished())
+    } else if e.is(ext::BUS_JOB_CANCELLED) {
+        EventKind::BusJobCancelled(cancelled())
+    } else if e.is(ge::PLAYER_FINED) {
+        EventKind::Fined { offence: text(e, ga::FINE_OFFENCE), amount: e.get(ga::FINE_AMOUNT) }
+    } else if e.is(ge::PLAYER_TOLLGATE_PAID) {
+        EventKind::Tollgate { amount: e.get(ga::PAY_AMOUNT) }
+    } else if e.is(ge::PLAYER_USE_FERRY) {
+        EventKind::Ferry(crossing())
+    } else if e.is(ge::PLAYER_USE_TRAIN) {
+        EventKind::Train(crossing())
+    } else {
+        EventKind::Other { name: FixedStr::from_str_trunc(&e.id()) }
+    }
 }
 
 impl TelemetryPlugin for AigakiraPlugin {
@@ -64,6 +215,7 @@ impl TelemetryPlugin for AigakiraPlugin {
     }
 
     fn initialize(&mut self, ctx: &mut PluginContext<'_>) -> PluginResult {
+        panics::install();
         let info = ctx.game();
         let caps = Caps {
             displayed_gear: info.supports(t::DISPLAYED_GEAR.availability()),
@@ -88,15 +240,21 @@ impl TelemetryPlugin for AigakiraPlugin {
             },
             game_ver: info.schema_version().to_string(),
         };
+        let game_kind = info.kind();
         let game_name = info.name().to_owned();
         self.snap = Snapshot::new(caps);
         self.last_discrete = None;
+        self.clock = FrameClock::default();
+        self.step_us = 0;
 
         // Events. FrameEnd = all channel callbacks of this frame delivered.
         ctx.subscribe_event(TelemetryEventKind::FrameEnd)?;
         ctx.subscribe_event(TelemetryEventKind::Paused)?;
         ctx.subscribe_event(TelemetryEventKind::Started)?;
         ctx.subscribe_event(TelemetryEventKind::Configuration)?;
+        ctx.subscribe_event(TelemetryEventKind::FrameStart)?;
+        // Telemetry API 1.01 (ETS2 schema 1.14, ATS 1.01); older games run without.
+        ctx.subscribe_event_optional(TelemetryEventKind::Gameplay)?;
 
         // Channels present since schema 1.00 in both games: required.
         ctx.subscribe(t::SPEED)?;
@@ -149,7 +307,12 @@ impl TelemetryPlugin for AigakiraPlugin {
         ctx.subscribe_optional(t::NAVIGATION_DISTANCE)?; // ETS2 1.12; ATS 1.00
         ctx.subscribe_optional(t::NAVIGATION_TIME)?; // ETS2 1.12; ATS 1.00
         ctx.subscribe_optional(c::LOCAL_SCALE)?; // defaults to 1 on 1:1 maps that omit it
-        ctx.subscribe_optional(c::NEXT_REST_STOP)?; // ETS2 1.09; ATS 1.00
+        // NO_VALUE: also called when the game stops providing a value, so "no
+        // value" (fatigue off) cannot look like "0 minutes left".
+        ctx.subscribe_optional_with_flags(c::NEXT_REST_STOP, ChannelFlags::NO_VALUE)?; // ETS2 1.09; ATS 1.00
+        ctx.subscribe_optional_with_flags(ext::MANDATORY_BREAK, ChannelFlags::NO_VALUE)?; // ETS2 1.21; ATS 1.08
+        ctx.subscribe_optional_with_flags(ext::BUS_SATISFACTION, ChannelFlags::NO_VALUE)?; // ETS2 1.20
+        ctx.subscribe_optional_with_flags(c::MULTIPLAYER_TIME_OFFSET, ChannelFlags::NO_VALUE)?; // ETS2 1.18; ATS 1.05
         ctx.subscribe_optional(c::GAME_TIME)?; // ETS2 1.09; ATS 1.00
 
         // Settings file next to the plugin; created with defaults on the first start.
@@ -164,6 +327,7 @@ impl TelemetryPlugin for AigakiraPlugin {
             ctx.message(format_args!("{LOG_PREFIX} settings: {path_text}"));
         }
         let settings = loaded.settings;
+        self.snap.over = overspeed(&settings.tracking, game_kind);
 
         if !settings.udp.enabled {
             ctx.message(format_args!("{LOG_PREFIX} UDP streaming disabled in settings"));
@@ -208,6 +372,22 @@ impl TelemetryPlugin for AigakiraPlugin {
                 s.pos_roll = p.orientation.roll;
             }
             return;
+        }
+        macro_rules! route_optional {
+            ($($channel:expr => $field:ident),* $(,)?) => {
+                $(
+                    if update.is($channel) {
+                        s.$field = update.value($channel);
+                        return;
+                    }
+                )*
+            };
+        }
+        route_optional! {
+            c::NEXT_REST_STOP => rest_stop_min,
+            c::MULTIPLAYER_TIME_OFFSET => mp_offset_min,
+            ext::MANDATORY_BREAK => mandatory_break_min,
+            ext::BUS_SATISFACTION => bus_satisfaction,
         }
         // Each arm decodes with the channel's own typed descriptor, so a field
         // whose Rust type differs from the SDK type fails to compile.
@@ -271,14 +451,24 @@ impl TelemetryPlugin for AigakiraPlugin {
             t::NAVIGATION_DISTANCE => navigation_distance_m,
             t::NAVIGATION_TIME => navigation_time_s,
             c::LOCAL_SCALE => local_scale,
-            c::NEXT_REST_STOP => rest_stop_min,
             c::GAME_TIME => game_time_min,
         }
     }
 
-    fn event(&mut self, _ctx: &mut PluginContext<'_>, event: TelemetryEvent<'_>) {
+    fn event(&mut self, ctx: &mut PluginContext<'_>, event: TelemetryEvent<'_>) {
         match event {
+            TelemetryEvent::FrameStart(frame) => {
+                // This clock stands still while the simulation is paused.
+                self.step_us = self.clock.step(frame.paused_simulation_time(), frame.timer_restarted());
+            }
             TelemetryEvent::FrameEnd => {
+                let step = std::mem::take(&mut self.step_us);
+                if self.snap.truck_present && !self.snap.paused {
+                    self.snap.over.update(self.snap.speed_ms, step);
+                }
+                if let Some(message) = panics::take() {
+                    ctx.error(format_args!("{LOG_PREFIX} caught an internal error, the game is not affected: {message}"));
+                }
                 self.publish();
             }
             TelemetryEvent::Paused => {
@@ -305,40 +495,17 @@ impl TelemetryPlugin for AigakiraPlugin {
                 }
                 self.publish();
             }
-            TelemetryEvent::Configuration(cfg) if cfg.is(ids::JOB) => {
+            TelemetryEvent::Configuration(cfg) if cfg.is(ids::JOB) => self.job(cfg, JobKind::Freight),
+            TelemetryEvent::Configuration(cfg) if cfg.is(ext::CONFIG_CAR_JOB) => self.job(cfg, JobKind::Car),
+            TelemetryEvent::Configuration(cfg) if cfg.is(ext::CONFIG_BUS_JOB) => {
                 let s = &mut self.snap;
-                s.job_rev = s.job_rev.wrapping_add(1);
-                if cfg.has_attributes() {
-                    fn cstr<const N: usize>(v: Option<&std::ffi::CStr>) -> FixedStr<N> {
-                        v.map(|c| FixedStr::from_str_trunc(&c.to_string_lossy()))
-                            .unwrap_or(FixedStr::EMPTY)
-                    }
-                    s.job_present = true;
-                    s.job = JobInfo {
-                        src_city: cstr(cfg.get(attr::SOURCE_CITY)),
-                        src_city_id: cstr(cfg.get(attr::SOURCE_CITY_ID)),
-                        src_company: cstr(cfg.get(attr::SOURCE_COMPANY)),
-                        src_company_id: cstr(cfg.get(attr::SOURCE_COMPANY_ID)),
-                        dst_city: cstr(cfg.get(attr::DESTINATION_CITY)),
-                        dst_city_id: cstr(cfg.get(attr::DESTINATION_CITY_ID)),
-                        dst_company: cstr(cfg.get(attr::DESTINATION_COMPANY)),
-                        dst_company_id: cstr(cfg.get(attr::DESTINATION_COMPANY_ID)),
-                        cargo: cstr(cfg.get(attr::CARGO)),
-                        cargo_id: cstr(cfg.get(attr::CARGO_ID)),
-                        cargo_mass_kg: cfg.get(attr::CARGO_MASS).unwrap_or(0.0),
-                        cargo_unit_mass_kg: cfg.get(attr::CARGO_UNIT_MASS).unwrap_or(0.0),
-                        cargo_unit_count: cfg.get(attr::CARGO_UNIT_COUNT).unwrap_or(0),
-                        cargo_loaded: cfg.get(attr::IS_CARGO_LOADED).unwrap_or(false),
-                        income: cfg.get(attr::INCOME).unwrap_or(0),
-                        delivery_min: cfg.get(attr::DELIVERY_TIME).unwrap_or(0),
-                        planned_km: cfg.get(attr::PLANNED_DISTANCE_KM).unwrap_or(0),
-                        market: cstr(cfg.get(attr::JOB_MARKET)),
-                        special: cfg.get(attr::SPECIAL_JOB).unwrap_or(false),
-                    };
-                } else {
-                    s.job_present = false;
-                    s.job = JobInfo::default();
-                }
+                s.bus_rev = s.bus_rev.wrapping_add(1);
+                s.bus = cfg.has_attributes().then(|| bus_job(cfg));
+                self.publish();
+            }
+            TelemetryEvent::Gameplay(e) => {
+                let game_time = self.snap.caps.game_time.then_some(self.snap.game_time_min);
+                self.snap.events.push(event_kind(e), worker::unix_ms(), game_time);
                 self.publish();
             }
             _ => {}

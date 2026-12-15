@@ -35,7 +35,7 @@ by one program, so list several if needed.
   worker uses `try_lock` and `try_send`, so the game thread never waits on the
   worker or on the network.
 * **Compact and checked:** a normal datagram is about 950–1350 bytes
-  (unit-tested `< 3072` even in the worst case with all job/cargo strings maxed out).
+  (unit-tested `<= 4096` even in the worst case with every string and event slot full).
   Every datagram carries `schema`, `seq`, `sid` and `age_ms`.
 
 ## Build (Windows DLL for Proton, Linux .so for the native game)
@@ -129,6 +129,11 @@ itself**, i.e. in the same `plugins/` folder. `game.log.txt` shows the path:
 enabled = true
 targets = ["127.0.0.1:45454", "127.0.0.1:45455", "127.0.0.1:45457"]   # one or more "host:port"
 hz = 30                                             # 1–120
+
+[tracking]
+ceiling_ets2_kmh = 100.0   # speed ceilings for the overspeed counters
+ceiling_ats_mph = 70.0
+grace_s = 10.0             # shorter stretches are not counted
 ```
 
 * Changing `[udp]` values needs a game restart.
@@ -151,10 +156,14 @@ AIGAKIRA_UDP_TARGET=127.0.0.1:45454,192.168.1.20:45454 AIGAKIRA_UDP_HZ=30 %comma
 
 ## Wire format (`aigakira.scs.telemetry/1`)
 
+`schema` only changes when a field is removed or changes its meaning. New
+fields raise `schema_rev` instead, so existing receivers keep working: ignore
+fields you do not know. Use a receive buffer of at least 4096 bytes.
+
 One JSON object per datagram (whitespace added here):
 
 ```json
-{"schema":"aigakira.scs.telemetry/1","seq":1834,"sid":2718281828,"ts":1763577600123,
+{"schema":"aigakira.scs.telemetry/1","schema_rev":2,"seq":1834,"sid":2718281828,"ts":1763577600123,
  "age_ms":12,"alive":true,"game":"ets2","game_ver":"1.18","paused":false,"truck":true,
  "drive":{"speed_ms":22.21,"speed_kmh":80.0,"rpm":1150.0,"rpm_max":2500.0,"gear":10,"dgear":10,
           "gear_label":"10","gears_fwd":12,"gears_rev":2},
@@ -170,16 +179,19 @@ One JSON object per datagram (whitespace added here):
  "warn":{"air":false,"air_emerg":false,"oil":false,"water":false,"battery":false,"adblue":false},
  "nav":{"limit_kmh":80.0,"distance_km":42.7,"eta_real_s":3600.0,"eta_at_ms":1763581200123},
  "pos":{"x":12345.67,"y":42.15,"z":-8901.23,"heading":0.25,"pitch":0.0,"roll":0.0},
- "job":{"src_city":"Berlin","src_city_id":"berlin","src_company":"Tradeaux","src_company_id":"tradeaux",
+ "job":{"kind":"freight","src_city":"Berlin","src_city_id":"berlin","src_company":"Tradeaux","src_company_id":"tradeaux",
         "dst_city":"Paris","dst_city_id":"paris","dst_company":"Stokes","dst_company_id":"stokes",
         "cargo":"Electronics","cargo_id":"electronics","cargo_mass_kg":12500.0,"cargo_unit_mass_kg":1250.0,
         "cargo_unit_count":10,"cargo_loaded":true,"income":15420,"delivery_min":2880,"planned_km":1050,
         "market":"freight_market","special":false},
- "game_time_min":1470,"rest_stop_min":275}
+ "game_time_min":1470,"rest_stop_min":275,"mandatory_break_min":120,"mp_offset_min":0,"bus":null,
+ "over":{"ceiling_kmh":100.0,"grace_s":10.0,"run_s":0.0,"total_s":14.2,"counted_s":12.1,"max_kmh":104.3},
+ "events":[{"id":3,"ts":1763577600010,"game_time_min":1470,"type":"player.fined","offence":"speeding","amount":550}]}
 ```
 
 | Field | Notes |
 |---|---|
+| `schema_rev` | `2` since gameplay events were added (0.6.0); missing before. |
 | `seq` | +1 per datagram. A gap means loss; a backwards step with the same `sid` means reordering. |
 | `sid` | Changes on every plugin load. Reset your `seq` tracking when it changes. |
 | `age_ms` | Time since the game thread last published. It rises during loading screens or stalls, so treat > ~1000 as stale. |
@@ -191,15 +203,40 @@ One JSON object per datagram (whitespace added here):
 | `ind.*blinker_lamp` | Lamp actually lit, so it blinks. When hazards are on, both lamps blink. |
 | `cruise.on` | Derived from `truck.cruise_control` (m/s, `0` = disabled). `set_*` are `0` when off. |
 | `ind.retarder` | `0` = off … `retarder_steps` (from the truck configuration). |
-| `rest_stop_min` | Time until the next rest stop, in in-game minutes. This is a countdown value, not an indication that the truck is currently resting; `null` when unsupported (ETS2 before schema 1.09). |
+| `rest_stop_min` | Time until the next rest stop, in in-game minutes. This is a countdown value, not an indication that the truck is currently resting; `null` when unsupported (ETS2 before schema 1.09) or while the game gives no value. |
+| `mandatory_break_min` | In-game minutes until the mandatory break. `null` before ETS2 1.21 / ATS 1.08 or while the game gives no value. |
+| `mp_offset_min` | Convoy time offset in in-game minutes, `0` outside Convoy. |
 | `game_time_min` | Absolute in-game minutes since the first day; the overlay displays day and `HH:MM`. `null` when unsupported (ETS2 before schema 1.09). |
 | `nav.distance_km` | Remaining distance to the active navigation target, in km (typically the job destination); `null` when unsupported (ETS2 before schema 1.12). |
 | `nav.eta_real_s` | Estimated real seconds remaining, derived from the Route Advisor ETA divided by `local.scale`; scale defaults to 1 on 1:1 maps where the SDK omits it. |
 | `nav.eta_at_ms` | Estimated Unix arrival timestamp in milliseconds, null while paused or when no ETA is available. It targets the active navigation destination. |
 | `pos` | Truck world coordinates (`x`, `y`, `z` in metres) and orientation (`heading`, `pitch`, `roll`) from `truck.world.placement`. |
-| `job` | Active job metadata (`src_*` departure city/company, `dst_*` destination city/company, `cargo*`, `income`, `delivery_min`, `planned_km`, `market`, `special`), or `null` when no job is active. |
+| `job` | Active job metadata (`kind` is `freight`, or `car` for ATS courier and car delivery jobs; `src_*` departure city/company, `dst_*` destination city/company, `cargo*`, `income`, `delivery_min`, `planned_km`, `market`, `special`), or `null` when no job is active. |
+| `bus` | Active ETS2 coach job and its current stage, or `null`: `stages`, `stage` (from 0), `market`, `income`, `planned_km`, stops `src*`/`dst*`, planned and actual times (`departure_min`/`departed_min`, `arrival_min`/`arrived_min`, absolute like `game_time_min`), planned `passengers_in`/`passengers_out`, `prev_arrival_min`/`prev_arrived_min` of the stage before, `satisfaction` 0–1. |
+| `over` | Time above the speed ceiling from `[tracking]`, measured every frame in real seconds without pauses. `run_s` current stretch, `total_s` everything, `counted_s` only stretches of at least `grace_s`. Totals grow for the whole session: take the difference over a job. |
+| `events` | Gameplay events, see below. |
 | `lights.aux_*` | `0` = off, `1` = dimmed, `2` = full. |
 | `null` values | The channel doesn't exist in the running game's telemetry schema (e.g. `hazard` before ETS2 schema 1.17, `adblue` in ATS). |
+
+### Gameplay events
+
+Each event is repeated in every datagram for 5 seconds, because UDP may lose
+one. Handle each `id` once per `sid`; a gap in the ids means one was missed.
+`type` is the SDK event name. Amounts are in the game's currency. A delivery
+value the game did not send is left out; other missing values are `null`.
+
+| `type` | Fields |
+|---|---|
+| `job.delivered` | `revenue`, `xp`, `distance_km`, `time_min`, `cargo_damage` (0–1), `auto_park`, `auto_load` |
+| `car_job.delivered` (ATS) | `revenue`, `xp`, `distance_km`, `time_min`, `cargo_damage`, `vehicle_damage` |
+| `bus_job.completed` (ETS2) | `revenue`, `xp`, `distance_km`, `time_min`, `satisfaction` (0–1) |
+| `job.cancelled`, `car_job.cancelled`, `bus_job.cancelled` | `penalty` |
+| `player.fined` | `offence` (SDK text, e.g. `speeding_camera`), `amount` |
+| `player.tollgate.paid` | `amount` |
+| `player.use.ferry`, `player.use.train` | `amount`, `src`, `src_id`, `dst`, `dst_id` |
+| `other` | `name`: an event this version does not know |
+
+Events need ETS2 schema 1.14 or ATS 1.01; on older games the list stays empty.
 
 Floats are rounded (2–3 decimals for controls, 1 for km/h). `NaN` and `±inf` are
 sent as `0`, so the output is always valid JSON. Speeds are negative in reverse.
@@ -215,6 +252,7 @@ descriptors, a field whose type differs from the SDK type fails to compile.
 python3 tools/udp_listen.py              # one status line per datagram
 python3 tools/udp_listen.py --changes    # only discrete state changes (best for testing toggles)
 python3 tools/udp_listen.py --raw        # raw JSON
+python3 tools/udp_listen.py --events --record run.jsonl   # gameplay events; save every datagram
 ```
 
 The receiver reports invalid JSON, oversize datagrams, dropped and out-of-order
@@ -224,7 +262,7 @@ packets, plugin restarts and stale data. A minimal receiver looks like this:
 import json, socket
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 45454))
 while True:
-    p = json.loads(s.recv(2048))
+    p = json.loads(s.recv(4096))
     print(p["seq"], p["drive"]["speed_kmh"], p["ind"]["hazard"], p["cruise"])
 ```
 

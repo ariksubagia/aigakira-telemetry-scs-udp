@@ -36,9 +36,26 @@ impl Default for UdpSettings {
     }
 }
 
+/// Speed ceilings for the overspeed counters. Display and tracking only; the
+/// plugin never limits anything.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackingSettings {
+    pub ceiling_ets2_kmh: f64,
+    pub ceiling_ats_mph: f64,
+    /// Shorter stretches above the ceiling are not counted.
+    pub grace_s: f64,
+}
+
+impl Default for TrackingSettings {
+    fn default() -> Self {
+        Self { ceiling_ets2_kmh: 100.0, ceiling_ats_mph: 70.0, grace_s: 10.0 }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     pub udp: UdpSettings,
+    pub tracking: TrackingSettings,
 }
 
 pub struct Loaded {
@@ -75,10 +92,20 @@ targets = {targets}
 
 # Datagrams per second, 1 to 120. AIGAKIRA_UDP_HZ overrides this.
 hz = {hz}
+
+[tracking]
+# Speed ceilings for the overspeed counters ("over" in the datagram).
+ceiling_ets2_kmh = {ets2:?}
+ceiling_ats_mph = {ats:?}
+# Seconds above the ceiling that are ignored each time.
+grace_s = {grace:?}
 "#,
         udp_enabled = d.udp.enabled,
         targets = string_array(&d.udp.targets),
         hz = d.udp.hz,
+        ets2 = d.tracking.ceiling_ets2_kmh,
+        ats = d.tracking.ceiling_ats_mph,
+        grace = d.tracking.grace_s,
     )
 }
 
@@ -147,9 +174,19 @@ pub fn parse(text: &str, warnings: &mut Vec<String>) -> Settings {
     };
     let as_u32 = |i: &Item| i.as_integer().and_then(|v| u32::try_from(v).ok());
 
+    let as_number = |i: &Item, max: f64| {
+        let v = i.as_float().or_else(|| i.as_integer().and_then(|v| i32::try_from(v).ok()).map(f64::from))?;
+        (v >= 0.0 && v <= max).then_some(v)
+    };
+    let as_speed = |i: &Item| as_number(i, 300.0).filter(|v| *v >= 1.0);
+    let as_grace = |i: &Item| as_number(i, 600.0);
+
     read!("udp", "enabled", as_bool, "true or false", s.udp.enabled);
     read!("udp", "targets", as_strings, "a list of \"host:port\" strings", s.udp.targets);
     read!("udp", "hz", as_u32, "a whole number", s.udp.hz);
+    read!("tracking", "ceiling_ets2_kmh", as_speed, "a number from 1 to 300", s.tracking.ceiling_ets2_kmh);
+    read!("tracking", "ceiling_ats_mph", as_speed, "a number from 1 to 300", s.tracking.ceiling_ats_mph);
+    read!("tracking", "grace_s", as_grace, "a number from 0 to 600", s.tracking.grace_s);
     s
 }
 
@@ -197,6 +234,11 @@ mod tests {
         let s = parse("[udp]\nenabled = \"yes\"\nhz = -1\n", &mut w);
         assert!(s.udp.enabled);
         assert_eq!(s.udp.hz, 30);
+        assert_eq!(w.len(), 2, "{w:?}");
+
+        let mut w = Vec::new();
+        let s = parse("[tracking]\nceiling_ets2_kmh = 90\nceiling_ats_mph = nan\ngrace_s = -1.0\n", &mut w);
+        assert_eq!(s.tracking, TrackingSettings { ceiling_ets2_kmh: 90.0, ..TrackingSettings::default() });
         assert_eq!(w.len(), 2, "{w:?}");
 
         let mut w = Vec::new();

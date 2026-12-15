@@ -41,6 +41,9 @@
 //! | navigation_time_s    | truck.navigation.time (ETS2 1.12+, ATS 1.00+) | f32 | advisor ETA in simulated seconds |
 //! | local_scale          | common.local.scale (when provided) | f32 | simulated seconds per real second; defaults to 1 |
 //! | rest_stop_min        | common.rest.stop (ETS2 1.09+, ATS 1.00+) | i32 | in-game minutes until next rest stop |
+//! | mandatory_break_min  | mandatory.break (ETS2 1.21+, ATS 1.08+) | i32 | in-game minutes until the mandatory break |
+//! | mp_offset_min        | multiplayer.time.offset (ETS2 1.18+, ATS 1.05+) | i32 | Convoy time offset, 0 = none |
+//! | bus.satisfaction     | bus_job.average_satisfaction (ETS2 1.20+) | f32 | <0;1>, only during a bus job |
 //! | game_time_min        | common.game.time (ETS2 1.09+, ATS 1.00+) | u32 | in-game minutes since first day |
 //! | world_pos / heading  | truck.world.placement                | DPlacement | world (x, y, z) m & orientation |
 //!
@@ -54,13 +57,19 @@
 //! `cargo`, `cargo.id`, `cargo.mass`, `cargo.unit.mass`, `cargo.unit.count`,
 //! `cargo.loaded`, `income`, `delivery.time`, `planned_distance.km`, `job.market`, `is.special.job`.
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
-/// Wire schema identifier. Bump the trailing number on breaking changes.
+use crate::events::{EventLog, GameEvent};
+use crate::overspeed::Overspeed;
+
+/// Wire schema identifier. Receivers compare it exactly, so it changes only
+/// when a field is removed or changes its meaning.
 pub const SCHEMA: &str = "aigakira.scs.telemetry/1";
-/// Hard ceiling for one datagram (normal packets stay under 1400 bytes;
-/// worst-case with all 11 job/cargo strings maxed out fits under 3072 bytes).
-pub const MAX_DATAGRAM: usize = 3072;
+/// Goes up when fields are added. 1 (or missing) = before gameplay events.
+pub const SCHEMA_REV: u32 = 2;
+/// Hard ceiling for one datagram: the smallest receive buffer in use (map and
+/// overlay). Events that do not fit wait for the next datagram.
+pub const MAX_DATAGRAM: usize = 4096;
 
 /// Copy-able fixed-capacity UTF-8 string so `Snapshot` stays `Copy` and the
 /// game thread never allocates when publishing frames.
@@ -92,18 +101,64 @@ impl<const N: usize> FixedStr<N> {
             end -= 1;
         }
         let mut buf = [0u8; N];
-        buf[..end].copy_from_slice(&s.as_bytes()[..end]);
-        Self { buf, len: end as u8 }
+        if let (Some(dst), Some(src)) = (buf.get_mut(..end), s.as_bytes().get(..end)) {
+            dst.copy_from_slice(src);
+        }
+        Self { buf, len: u8::try_from(end).unwrap_or(0) }
     }
 
     pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.buf[..usize::from(self.len)]).unwrap_or("")
+        self.buf.get(..usize::from(self.len)).and_then(|b| std::str::from_utf8(b).ok()).unwrap_or("")
     }
 }
 
-/// Active job metadata from the `job` configuration event.
+impl<const N: usize> Serialize for FixedStr<N> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+/// Which SDK configuration the job came from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobKind {
+    /// `job`: trucks.
+    #[default]
+    Freight,
+    /// `car_job`: courier and car delivery (ATS).
+    Car,
+}
+
+/// Active bus job (`bus_job` configuration, ETS2): the job and its current
+/// stage. Times are absolute in-game minutes like `game_time_min`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct BusJob {
+    pub stages: u32,
+    /// Zero-based.
+    pub stage: u32,
+    pub market: FixedStr<32>,
+    pub income: Option<u64>,
+    pub planned_km: Option<u32>,
+    pub src: FixedStr<64>,
+    pub src_id: FixedStr<48>,
+    pub dst: FixedStr<64>,
+    pub dst_id: FixedStr<48>,
+    pub departure_min: Option<u32>,
+    pub departed_min: Option<u32>,
+    pub arrival_min: Option<u32>,
+    pub arrived_min: Option<u32>,
+    pub passengers_in: Option<u32>,
+    pub passengers_out: Option<u32>,
+    /// Planned and actual arrival of the stage before this one, which the game
+    /// may only report once the next stage is current.
+    pub prev_arrival_min: Option<u32>,
+    pub prev_arrived_min: Option<u32>,
+}
+
+/// Active job metadata from the `job` or `car_job` configuration event.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct JobInfo {
+    pub kind: JobKind,
     pub src_city: FixedStr<64>,
     pub src_city_id: FixedStr<48>,
     pub src_company: FixedStr<64>,
@@ -219,7 +274,10 @@ pub struct Snapshot {
     pub navigation_distance_m: f32,
     pub navigation_time_s: f32,
     pub local_scale: f32,
-    pub rest_stop_min: i32,
+    /// `None` while the game provides no value (e.g. fatigue switched off).
+    pub rest_stop_min: Option<i32>,
+    pub mandatory_break_min: Option<i32>,
+    pub mp_offset_min: Option<i32>,
     pub game_time_min: u32,
 
     // world placement
@@ -234,6 +292,13 @@ pub struct Snapshot {
     pub job_present: bool,
     pub job_rev: u32,
     pub job: JobInfo,
+    pub bus: Option<BusJob>,
+    pub bus_rev: u32,
+    pub bus_satisfaction: Option<f32>,
+
+    // tracking; not reset when the truck goes away
+    pub over: Overspeed,
+    pub events: EventLog,
 }
 
 impl Default for Snapshot {
@@ -300,7 +365,9 @@ impl Snapshot {
             navigation_distance_m: 0.0,
             navigation_time_s: 0.0,
             local_scale: 1.0,
-            rest_stop_min: 0,
+            rest_stop_min: None,
+            mandatory_break_min: None,
+            mp_offset_min: None,
             game_time_min: 0,
             pos_x: 0.0,
             pos_y: 0.0,
@@ -310,7 +377,13 @@ impl Snapshot {
             pos_roll: 0.0,
             job_present: false,
             job_rev: 0,
+            bus: None,
+            bus_rev: 0,
+            bus_satisfaction: None,
+            over: Overspeed::new(0.0, 0),
+            events: EventLog::EMPTY,
             job: JobInfo {
+                kind: JobKind::Freight,
                 src_city: FixedStr::EMPTY,
                 src_city_id: FixedStr::EMPTY,
                 src_company: FixedStr::EMPTY,
@@ -348,6 +421,8 @@ impl Snapshot {
         } else {
             Self {
                 paused: self.paused,
+                over: self.over,
+                events: self.events,
                 ..Self::new(self.caps)
             }
         }
@@ -399,6 +474,8 @@ impl Snapshot {
             light_aux: (self.light_aux_front, self.light_aux_roof),
             cruise_kmh: kmh_whole(self.cruise_ms),
             job_rev: self.job_rev,
+            bus_rev: self.bus_rev,
+            event_id: self.events.last_id(),
         }
     }
 }
@@ -412,6 +489,8 @@ pub struct Discrete {
     light_aux: (u32, u32),
     cruise_kmh: i32,
     job_rev: u32,
+    bus_rev: u32,
+    event_id: u32,
 }
 
 /// Per-session values that never change between datagrams.
@@ -442,6 +521,7 @@ pub struct Envelope {
 #[derive(Serialize)]
 struct Wire<'a> {
     schema: &'static str,
+    schema_rev: u32,
     seq: u64,
     sid: u32,
     /// Unix time in ms when the datagram was sent.
@@ -468,6 +548,29 @@ struct Wire<'a> {
     pos: Position,
     job: Option<JobWire<'a>>,
     rest_stop_min: Option<i32>,
+    mandatory_break_min: Option<i32>,
+    mp_offset_min: Option<i32>,
+    bus: Option<BusWire>,
+    over: Option<OverWire>,
+    events: Vec<&'a GameEvent>,
+}
+
+#[derive(Serialize)]
+struct BusWire {
+    #[serde(flatten)]
+    job: BusJob,
+    satisfaction: Option<f32>,
+}
+
+/// Session totals above the speed ceiling; see `overspeed`.
+#[derive(Serialize)]
+struct OverWire {
+    ceiling_kmh: f32,
+    grace_s: f64,
+    run_s: f64,
+    total_s: f64,
+    counted_s: f64,
+    max_kmh: f32,
 }
 
 #[derive(Serialize)]
@@ -482,6 +585,7 @@ struct Position {
 
 #[derive(Serialize)]
 struct JobWire<'a> {
+    kind: JobKind,
     src_city: &'a str,
     src_city_id: &'a str,
     src_company: &'a str,
@@ -591,7 +695,7 @@ struct Nav {
 
 /// Sanitises and rounds a float for the wire: non-finite -> 0, magnitude
 /// clamped to keep the text short, negative zero removed.
-fn num(x: f32, decimals: i32) -> f32 {
+pub fn num(x: f32, decimals: i32) -> f32 {
     if !x.is_finite() {
         return 0.0;
     }
@@ -613,8 +717,12 @@ fn kmh(ms: f32) -> f32 {
     num(ms * 3.6, 1)
 }
 
+fn seconds(us: u64) -> f64 {
+    num_f64(std::time::Duration::from_micros(us).as_secs_f64(), 2)
+}
+
+#[allow(clippy::cast_possible_truncation)] // bounded by num()'s clamp to 1e6
 fn kmh_whole(ms: f32) -> i32 {
-    // Bounded by num()'s clamp, so the cast cannot overflow.
     num(ms * 3.6, 0) as i32
 }
 
@@ -658,6 +766,7 @@ pub fn encode(snapshot: &Snapshot, meta: &SessionMeta, env: Envelope) -> Vec<u8>
     };
     let cruise_on = s.cruise_on();
     let eta_real_s = real_eta_seconds(&s);
+    #[allow(clippy::cast_possible_truncation)] // range checked; float casts saturate
     let eta_at_ms = if s.paused {
         None
     } else {
@@ -668,8 +777,9 @@ pub fn encode(snapshot: &Snapshot, meta: &SessionMeta, env: Envelope) -> Vec<u8>
         })
     };
 
-    let wire = Wire {
+    let mut wire = Wire {
         schema: SCHEMA,
+        schema_rev: SCHEMA_REV,
         seq: env.seq,
         sid: meta.sid,
         ts: env.ts_ms,
@@ -764,6 +874,7 @@ pub fn encode(snapshot: &Snapshot, meta: &SessionMeta, env: Envelope) -> Vec<u8>
             roll: num(s.pos_roll, 4),
         },
         job: s.job_present.then(|| JobWire {
+            kind: s.job.kind,
             src_city: s.job.src_city.as_str(),
             src_city_id: s.job.src_city_id.as_str(),
             src_company: s.job.src_company.as_str(),
@@ -784,8 +895,24 @@ pub fn encode(snapshot: &Snapshot, meta: &SessionMeta, env: Envelope) -> Vec<u8>
             market: s.job.market.as_str(),
             special: s.job.special,
         }),
-        rest_stop_min: opt(c.rest_stop, s.rest_stop_min),
+        rest_stop_min: s.rest_stop_min.filter(|_| c.rest_stop),
+        mandatory_break_min: s.mandatory_break_min,
+        mp_offset_min: s.mp_offset_min,
+        bus: s.bus.map(|job| BusWire { job, satisfaction: s.bus_satisfaction.map(|v| num(v, 4)) }),
+        over: (s.over.ceiling_ms > 0.0).then(|| OverWire {
+            ceiling_kmh: kmh(s.over.ceiling_ms),
+            grace_s: seconds(s.over.grace_us),
+            run_s: seconds(s.over.run_us),
+            total_s: seconds(s.over.total_us),
+            counted_s: seconds(s.over.counted_us),
+            max_kmh: kmh(s.over.max_ms),
+        }),
+        events: Vec::new(),
     };
+    if s.events.fresh().next().is_some() {
+        let base = serde_json::to_vec(&wire).map_or(MAX_DATAGRAM, |b| b.len());
+        wire.events = s.events.fitting(MAX_DATAGRAM.saturating_sub(base), env.seq);
+    }
 
     // Serialising plain structs of numbers/bools/short strings cannot fail;
     // fall back to a minimal valid object rather than panicking regardless.
@@ -801,6 +928,7 @@ pub fn encode(snapshot: &Snapshot, meta: &SessionMeta, env: Envelope) -> Vec<u8>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::events::{Cancelled, Crossing, EventKind, Finished};
     use serde_json::Value;
 
     const ALL_CAPS: Caps = Caps {
@@ -867,6 +995,17 @@ mod tests {
         s.nav_speed_limit_ms = f;
         s.navigation_distance_m = 12_345.0;
         s.game_time_min = 1_470;
+        s.rest_stop_min = Some(i32::MIN);
+        s.mandatory_break_min = Some(i32::MIN);
+        s.mp_offset_min = Some(i32::MIN);
+        s.over = Overspeed {
+            ceiling_ms: 27.777_777,
+            grace_us: u64::MAX,
+            run_us: u64::MAX,
+            total_us: u64::MAX,
+            counted_us: u64::MAX,
+            max_ms: 987_654.3,
+        };
         s.retarder_level = u32::MAX;
         s.retarder_steps = u32::MAX;
         s.forward_gears = u32::MAX;
@@ -881,6 +1020,7 @@ mod tests {
         s.pos_roll = -0.1234;
         s.job_present = true;
         s.job = JobInfo {
+            kind: JobKind::Freight,
             src_city: FixedStr::from_str_trunc(&"S".repeat(64)),
             src_city_id: FixedStr::from_str_trunc(&"s".repeat(48)),
             src_company: FixedStr::from_str_trunc(&"C".repeat(64)),
@@ -907,13 +1047,157 @@ mod tests {
         let bytes = encode(&s, &meta(), env());
         let text = String::from_utf8(bytes.clone()).unwrap();
         assert!(
-            bytes.len() < MAX_DATAGRAM,
+            bytes.len() < 3072,
             "payload is {} bytes: {text}",
             bytes.len()
         );
         let v = parse(&bytes);
         assert_eq!(v["schema"], SCHEMA);
+        assert_eq!(v["schema_rev"], SCHEMA_REV);
         assert_eq!(v["drive"]["gear_label"], "R2147483648");
+
+        // Full event log on top: still one datagram, and every event gets through.
+        let crossing = Crossing {
+            amount: Some(i64::MIN),
+            src: FixedStr::from_str_trunc(&"A".repeat(64)),
+            src_id: FixedStr::from_str_trunc(&"a".repeat(48)),
+            dst: FixedStr::from_str_trunc(&"B".repeat(64)),
+            dst_id: FixedStr::from_str_trunc(&"b".repeat(48)),
+        };
+        for _ in 0..8 {
+            s.events.push(EventKind::Ferry(crossing), u64::MAX, Some(u32::MAX));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for seq in 0..8 {
+            let bytes = encode(&s, &meta(), Envelope { seq, ..env() });
+            assert!(bytes.len() <= MAX_DATAGRAM, "{} bytes", bytes.len());
+            for e in parse(&bytes)["events"].as_array().unwrap() {
+                seen.insert(e["id"].as_u64().unwrap());
+            }
+        }
+        assert_eq!(seen.len(), 8);
+    }
+
+    /// Events and counters must survive the menu: a job can end there.
+    #[test]
+    fn events_and_overspeed_stay_without_a_truck() {
+        let mut s = Snapshot::new(ALL_CAPS);
+        let before = s.discrete();
+        s.over = Overspeed::new(100.0 / 3.6, 10_000_000);
+        s.over.update(30.0, 1_500_000);
+        s.events.push(EventKind::JobCancelled(Cancelled { penalty: Some(-5) }), 9, Some(3));
+        assert_ne!(before, s.discrete(), "an event wakes the worker");
+        let v = parse(&encode(&s, &meta(), env()));
+        assert_eq!(v["truck"], false);
+        assert_eq!(v["events"][0]["penalty"], -5);
+        assert_eq!(v["over"]["ceiling_kmh"], 100.0);
+        assert_eq!(v["over"]["total_s"], 1.5);
+        assert_eq!(v["over"]["counted_s"], 0.0);
+        assert!(parse(&encode(&Snapshot::new(ALL_CAPS), &meta(), env()))["over"].is_null());
+    }
+
+    #[test]
+    fn bus_job_encodes_and_missing_rest_is_null() {
+        let mut s = Snapshot::new(ALL_CAPS);
+        s.truck_present = true;
+        s.bus = Some(BusJob { stages: 3, stage: 1, arrival_min: Some(900), ..BusJob::default() });
+        s.bus_satisfaction = Some(0.875);
+        let v = parse(&encode(&s, &meta(), env()));
+        assert_eq!(v["bus"]["stage"], 1);
+        assert_eq!(v["bus"]["arrival_min"], 900);
+        assert_eq!(v["bus"]["satisfaction"], 0.875);
+        assert!(v["rest_stop_min"].is_null(), "no value must not look like 0 minutes left");
+    }
+
+    /// Fuzz: any bit pattern in the input structs gives one valid JSON
+    /// datagram. Fixed seed, so a failure repeats.
+    #[test]
+    #[allow(clippy::cast_possible_truncation)] // random bits
+    fn random_input_always_encodes_to_valid_json() {
+        struct Rng(u64);
+        impl Rng {
+            fn next(&mut self) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                self.0
+            }
+            fn f32(&mut self) -> f32 {
+                f32::from_bits(self.next() as u32)
+            }
+            fn opt<T>(&mut self, f: impl Fn(&mut Self) -> T) -> Option<T> {
+                (self.next() % 3 > 0).then(|| f(self))
+            }
+            fn text<const N: usize>(&mut self) -> FixedStr<N> {
+                let n = self.next() % 90;
+                // Half plain, half anything, control characters and quotes included.
+                let wild = self.next() % 2 == 0;
+                let s: String = (0..n)
+                    .filter_map(|_| {
+                        let v = self.next() as u32;
+                        if wild { char::from_u32(v % 0x3000) } else { char::from_u32(0x61 + v % 26) }
+                    })
+                    .collect();
+                FixedStr::from_str_trunc(&s)
+            }
+            fn event(&mut self) -> EventKind {
+                let done = Finished {
+                    revenue: self.opt(|r| r.next() as i64),
+                    xp: self.opt(|r| r.next() as i32),
+                    distance_km: self.opt(Self::f32),
+                    time_min: self.opt(|r| r.next() as u32),
+                    cargo_damage: self.opt(Self::f32),
+                    vehicle_damage: self.opt(Self::f32),
+                    satisfaction: self.opt(Self::f32),
+                    auto_park: self.opt(|r| r.next() % 2 == 0),
+                    auto_load: self.opt(|r| r.next() % 2 == 0),
+                };
+                let amount = self.opt(|r| r.next() as i64);
+                let crossing =
+                    Crossing { amount, src: self.text(), src_id: self.text(), dst: self.text(), dst_id: self.text() };
+                match self.next() % 7 {
+                    0 => EventKind::JobDelivered(done),
+                    1 => EventKind::BusJobCompleted(done),
+                    2 => EventKind::CarJobCancelled(Cancelled { penalty: amount }),
+                    3 => EventKind::Fined { offence: self.text(), amount },
+                    4 => EventKind::Ferry(crossing),
+                    5 => EventKind::Tollgate { amount },
+                    _ => EventKind::Other { name: self.text() },
+                }
+            }
+        }
+        let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+        for round in 0..5_000 {
+            let mut s = Snapshot::new(if round % 2 == 0 { ALL_CAPS } else { Caps::default() });
+            s.truck_present = r.next() % 4 > 0;
+            s.speed_ms = r.f32();
+            s.cruise_ms = r.f32();
+            s.fuel_l = r.f32();
+            s.fuel_capacity_l = r.f32();
+            s.engine_gear = r.next() as i32;
+            s.navigation_time_s = r.f32();
+            s.local_scale = r.f32();
+            s.pos_x = f64::from_bits(r.next());
+            s.rest_stop_min = r.opt(|r| r.next() as i32);
+            s.bus_satisfaction = r.opt(Rng::f32);
+            s.over = Overspeed::new(r.f32(), r.next());
+            for _ in 0..4 {
+                s.over.update(r.f32(), r.next());
+            }
+            let (src_city, cargo, market) = (r.text(), r.text(), r.text());
+            s.job_present = r.next() % 2 == 0;
+            s.job = JobInfo { src_city, cargo, market, cargo_mass_kg: r.f32(), ..JobInfo::default() };
+            s.bus = r.opt(|r| BusJob { stage: r.next() as u32, src: r.text(), dst: r.text(), ..BusJob::default() });
+            for _ in 0..r.next() % 10 {
+                let (kind, ts) = (r.event(), r.next());
+                s.events.push(kind, ts, None);
+            }
+            let bytes = encode(&s, &meta(), Envelope { seq: r.next(), ts_ms: r.next(), age_ms: r.next(), alive: true });
+            assert!(bytes.len() <= MAX_DATAGRAM, "round {round}: {} bytes", bytes.len());
+            let v = parse(&bytes);
+            assert_eq!(v["schema"], SCHEMA, "round {round}");
+            assert!(v["events"].is_array(), "round {round}");
+        }
     }
 
     #[test]
@@ -975,7 +1259,7 @@ mod tests {
         s.hazard = true;
         s.retarder_level = 2;
         s.retarder_steps = 4;
-        s.rest_stop_min = 275;
+        s.rest_stop_min = Some(275);
         s.navigation_distance_m = 12_345.0;
         s.game_time_min = 1_470;
         s.fuel_l = 300.0;
@@ -1021,6 +1305,7 @@ mod tests {
         s.pos_heading = 0.25;
         s.job_present = true;
         s.job = JobInfo {
+            kind: JobKind::Car,
             src_city: FixedStr::from_str_trunc("München"),
             src_city_id: FixedStr::from_str_trunc("munich"),
             src_company: FixedStr::from_str_trunc("Tradeaux"),
@@ -1044,6 +1329,7 @@ mod tests {
         let v = parse(&encode(&s, &meta(), env()));
         assert_eq!(v["pos"]["x"], 1234.57);
         assert_eq!(v["pos"]["z"], -9876.54);
+        assert_eq!(v["job"]["kind"], "car");
         assert_eq!(v["job"]["src_city"], "München");
         assert_eq!(v["job"]["dst_city"], "Paris");
         assert_eq!(v["job"]["cargo"], "Electronics");

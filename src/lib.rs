@@ -11,7 +11,11 @@
 //! are provided by `scs-sdk-plugin`. Every module is `#![forbid(unsafe_code)]`.
 
 mod config;
+mod events;
+mod overspeed;
+mod panics;
 mod plugin;
+mod sdk_ext;
 mod settings;
 mod snapshot;
 mod worker;
