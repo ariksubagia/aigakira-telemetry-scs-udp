@@ -107,7 +107,7 @@ pub fn start(config: &Config, meta: SessionMeta, initial: Snapshot) -> io::Resul
 
 /// Runs `work` until it returns; after a panic it starts again, unless the
 /// plugin is stopping. The panic hook keeps the message for the game log.
-fn supervise(stop: &AtomicBool, mut work: impl FnMut()) {
+pub fn supervise(stop: &AtomicBool, mut work: impl FnMut()) {
     while std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut work)).is_err() {
         if stop.load(Ordering::Acquire) {
             break;

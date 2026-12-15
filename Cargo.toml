@@ -1,10 +1,10 @@
 [package]
 name = "aigakira-telemetry-scs-udp"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 # scs-sdk-plugin 0.1.1 declares rust-version 1.85 (edition 2024).
 rust-version = "1.85"
-description = "SCS Telemetry SDK plugin (ETS2/ATS) that streams truck telemetry as compact JSON over UDP"
+description = "SCS Telemetry SDK plugin (ETS2/ATS) that streams truck telemetry as compact JSON over UDP and feeds the Trukari tracker"
 license = "MIT OR Apache-2.0"
 publish = false
 
@@ -24,6 +24,12 @@ scs-sdk-plugin = "=0.1.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 toml_edit = "0.25.19"
+# Tracking channel (docs/tracking-channel.md).
+getrandom = "0.4"
+hmac = "0.13"
+sha2 = "0.11"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+x25519-dalek = { version = "2", default-features = false }
 
 # No panicking code in a game plugin (tests are exempt, see clippy.toml).
 [lints.clippy]

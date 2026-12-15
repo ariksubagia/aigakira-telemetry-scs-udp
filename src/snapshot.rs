@@ -155,6 +155,65 @@ pub struct BusJob {
     pub prev_arrived_min: Option<u32>,
 }
 
+/// Stops of a coach job sent at most.
+pub const MAX_STOPS: u32 = 32;
+
+/// Coach job with all its stops, for the tracking channel.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct BusRoute {
+    pub stages: u32,
+    pub stage: u32,
+    pub market: FixedStr<32>,
+    pub income: Option<u64>,
+    pub planned_km: Option<u32>,
+    pub stops: Vec<BusStop>,
+}
+
+/// One stage of a coach job.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct BusStop {
+    pub src: FixedStr<64>,
+    pub src_id: FixedStr<48>,
+    pub dst: FixedStr<64>,
+    pub dst_id: FixedStr<48>,
+    pub departure_min: Option<u32>,
+    pub departed_min: Option<u32>,
+    pub arrival_min: Option<u32>,
+    pub arrived_min: Option<u32>,
+    pub passengers_in: Option<u32>,
+    pub passengers_out: Option<u32>,
+}
+
+/// Job and what its customer cares about (ATS car jobs), for the tracking
+/// channel.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct JobRecord {
+    pub job: JobInfo,
+    pub prio_cargo: Option<bool>,
+    pub prio_time: Option<bool>,
+    pub prio_vehicle: Option<bool>,
+}
+
+impl Serialize for JobRecord {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            #[serde(flatten)]
+            job: JobWire<'a>,
+            prio_cargo: Option<bool>,
+            prio_time: Option<bool>,
+            prio_vehicle: Option<bool>,
+        }
+        Wire {
+            job: JobWire::from(&self.job),
+            prio_cargo: self.prio_cargo,
+            prio_time: self.prio_time,
+            prio_vehicle: self.prio_vehicle,
+        }
+        .serialize(s)
+    }
+}
+
 /// Active job metadata from the `job` or `car_job` configuration event.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct JobInfo {
@@ -607,6 +666,33 @@ struct JobWire<'a> {
     special: bool,
 }
 
+impl<'a> From<&'a JobInfo> for JobWire<'a> {
+    fn from(j: &'a JobInfo) -> Self {
+        Self {
+            kind: j.kind,
+            src_city: j.src_city.as_str(),
+            src_city_id: j.src_city_id.as_str(),
+            src_company: j.src_company.as_str(),
+            src_company_id: j.src_company_id.as_str(),
+            dst_city: j.dst_city.as_str(),
+            dst_city_id: j.dst_city_id.as_str(),
+            dst_company: j.dst_company.as_str(),
+            dst_company_id: j.dst_company_id.as_str(),
+            cargo: j.cargo.as_str(),
+            cargo_id: j.cargo_id.as_str(),
+            cargo_mass_kg: num(j.cargo_mass_kg, 1),
+            cargo_unit_mass_kg: num(j.cargo_unit_mass_kg, 1),
+            cargo_unit_count: j.cargo_unit_count,
+            cargo_loaded: j.cargo_loaded,
+            income: j.income,
+            delivery_min: j.delivery_min,
+            planned_km: j.planned_km,
+            market: j.market.as_str(),
+            special: j.special,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Drive {
     speed_ms: f32,
@@ -873,28 +959,7 @@ pub fn encode(snapshot: &Snapshot, meta: &SessionMeta, env: Envelope) -> Vec<u8>
             pitch: num(s.pos_pitch, 4),
             roll: num(s.pos_roll, 4),
         },
-        job: s.job_present.then(|| JobWire {
-            kind: s.job.kind,
-            src_city: s.job.src_city.as_str(),
-            src_city_id: s.job.src_city_id.as_str(),
-            src_company: s.job.src_company.as_str(),
-            src_company_id: s.job.src_company_id.as_str(),
-            dst_city: s.job.dst_city.as_str(),
-            dst_city_id: s.job.dst_city_id.as_str(),
-            dst_company: s.job.dst_company.as_str(),
-            dst_company_id: s.job.dst_company_id.as_str(),
-            cargo: s.job.cargo.as_str(),
-            cargo_id: s.job.cargo_id.as_str(),
-            cargo_mass_kg: num(s.job.cargo_mass_kg, 1),
-            cargo_unit_mass_kg: num(s.job.cargo_unit_mass_kg, 1),
-            cargo_unit_count: s.job.cargo_unit_count,
-            cargo_loaded: s.job.cargo_loaded,
-            income: s.job.income,
-            delivery_min: s.job.delivery_min,
-            planned_km: s.job.planned_km,
-            market: s.job.market.as_str(),
-            special: s.job.special,
-        }),
+        job: s.job_present.then(|| JobWire::from(&s.job)),
         rest_stop_min: s.rest_stop_min.filter(|_| c.rest_stop),
         mandatory_break_min: s.mandatory_break_min,
         mp_offset_min: s.mp_offset_min,

@@ -34,6 +34,9 @@ pub const PASSENGER_SATISFACTION: Attribute<f32> = Attribute::new(c"passenger.sa
 pub const VEHICLE_DAMAGE: Attribute<f32> = Attribute::new(c"vehicle.damage", CAR);
 
 pub const CAR_JOB_MARKET: Attribute<StringValue> = Attribute::new(c"car_job.market", CAR);
+pub const PRIO_CARGO: Attribute<bool> = Attribute::new(c"customer.prio.cargo", CAR);
+pub const PRIO_TIME: Attribute<bool> = Attribute::new(c"customer.prio.time", CAR);
+pub const PRIO_VEHICLE: Attribute<bool> = Attribute::new(c"customer.prio.vehicle", CAR);
 pub const BUS_JOB_MARKET: Attribute<StringValue> = Attribute::new(c"bus_job.market", BUS_MARKET);
 pub const BUS_STAGES_COUNT: Attribute<u32> = Attribute::new(c"bus.stages.count", BUS);
 pub const BUS_STAGES_CURRENT: Attribute<u32> = Attribute::new(c"bus.stages.current", BUS);

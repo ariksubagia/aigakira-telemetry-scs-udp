@@ -131,12 +131,15 @@ targets = ["127.0.0.1:45454", "127.0.0.1:45455", "127.0.0.1:45457"]   # one or m
 hz = 30                                             # 1–120
 
 [tracking]
+trukari = true             # connect to the Trukari daemon if it runs on this PC
 ceiling_ets2_kmh = 100.0   # speed ceilings for the overspeed counters
 ceiling_ats_mph = 70.0
 grace_s = 10.0             # shorter stretches are not counted
 ```
 
-* Changing `[udp]` values needs a game restart.
+* Changing values needs a game restart.
+* While the Trukari daemon is connected, its ceilings and grace time replace
+  the ones in this file.
 * Invalid values fall back to defaults with a warning in `game.log.txt`. If
   the file is unreadable or not valid TOML, all defaults are used.
 
@@ -153,6 +156,18 @@ AIGAKIRA_UDP_TARGET=127.0.0.1:45454,192.168.1.20:45454 AIGAKIRA_UDP_HZ=30 %comma
 |-----------------------|-----------------------------------------|-----------------------------------------------|
 | `AIGAKIRA_UDP_TARGET` | `127.0.0.1:45454,127.0.0.1:45455,127.0.0.1:45457` | Comma-separated receivers (`host:port` / `[v6]:port`, up to 8). Each gets every datagram from its own socket. |
 | `AIGAKIRA_UDP_HZ`     | `30`                                    | Periodic rate, 1–120. Discrete changes are always sent immediately. |
+
+## Tracking channel (Trukari)
+
+Jobs for Trukari do not use UDP. A second thread connects to the Trukari
+daemon through a named pipe (Windows), a Unix socket (native Linux) or
+`127.0.0.1:28459` (Proton, where Windows pipes cannot reach Linux programs).
+Every message is signed with a key made for that connection, and events are
+kept until the daemon confirms them. Without a daemon the thread tries again
+every 2 seconds; the game never waits for it. Protocol:
+[docs/tracking-channel.md](docs/tracking-channel.md).
+
+`game.log.txt` shows `[aigakira-udp] connected to Trukari`.
 
 ## Wire format (`aigakira.scs.telemetry/1`)
 

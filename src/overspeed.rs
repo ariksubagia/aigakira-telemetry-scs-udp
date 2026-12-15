@@ -26,6 +26,26 @@ impl FrameClock {
     }
 }
 
+/// What counts as overspeed. Cars (ATS car jobs) have their own ceiling.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Limits {
+    ceiling_ms: f32,
+    car_ceiling_ms: f32,
+    grace_us: u64,
+}
+
+impl Limits {
+    #[allow(clippy::cast_possible_truncation)] // f32 is plenty for a speed
+    pub fn new(ceiling_ms: f64, car_ceiling_ms: f64, grace_s: f64) -> Self {
+        let grace = std::time::Duration::try_from_secs_f64(grace_s).unwrap_or_default();
+        Self {
+            ceiling_ms: ceiling_ms as f32,
+            car_ceiling_ms: car_ceiling_ms as f32,
+            grace_us: u64::try_from(grace.as_micros()).unwrap_or(u64::MAX),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Overspeed {
     /// 0 = not measured.
@@ -44,6 +64,16 @@ pub struct Overspeed {
 impl Overspeed {
     pub const fn new(ceiling_ms: f32, grace_us: u64) -> Self {
         Self { ceiling_ms, grace_us, run_us: 0, total_us: 0, counted_us: 0, max_ms: 0.0 }
+    }
+
+    /// Totals stay; a running stretch starts again if something changed.
+    pub fn set_limits(&mut self, limits: &Limits, car: bool) {
+        let ceiling_ms = if car { limits.car_ceiling_ms } else { limits.ceiling_ms };
+        if self.ceiling_ms != ceiling_ms || self.grace_us != limits.grace_us {
+            self.ceiling_ms = ceiling_ms;
+            self.grace_us = limits.grace_us;
+            self.run_us = 0;
+        }
     }
 
     pub fn update(&mut self, speed_ms: f32, step_us: u64) {
@@ -81,6 +111,22 @@ mod tests {
         for _ in 0..tenths {
             o.update(kmh / 3.6, S / 10);
         }
+    }
+
+    #[test]
+    fn new_limits_keep_the_totals_and_cars_have_their_own() {
+        let limits = Limits::new(100.0 / 3.6, 120.0 / 3.6, 10.0);
+        let mut o = Overspeed::new(0.0, 0);
+        o.set_limits(&limits, false);
+        drive(&mut o, 110.0, 120);
+        assert_eq!(o.counted_us, 12 * S);
+        o.set_limits(&limits, true);
+        drive(&mut o, 110.0, 120);
+        assert_eq!(o.counted_us, 12 * S);
+        drive(&mut o, 130.0, 50);
+        o.set_limits(&limits, true);
+        drive(&mut o, 130.0, 50);
+        assert_eq!(o.counted_us, 22 * S);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! to the worker with non-blocking primitives; no I/O, no allocation on the
 //! per-channel path.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use scs_sdk_plugin::sdk::channels::{common as c, truck as t};
 use scs_sdk_plugin::sdk::configuration::{attributes as attr, ids};
@@ -19,11 +19,14 @@ use scs_sdk_plugin::{
 
 use crate::config::Config;
 use crate::events::{Cancelled, Crossing, EventKind, Finished};
-use crate::overspeed::{FrameClock, Overspeed};
+use crate::overspeed::{FrameClock, Limits};
 use crate::panics;
 use crate::sdk_ext as ext;
 use crate::settings::{self, TrackingSettings};
-use crate::snapshot::{BusJob, Caps, Discrete, FixedStr, JobInfo, JobKind, SessionMeta, Snapshot};
+use crate::snapshot::{
+    BusJob, BusRoute, BusStop, Caps, Discrete, FixedStr, JobInfo, JobKind, JobRecord, MAX_STOPS, SessionMeta, Snapshot,
+};
+use crate::tracking::{self, Record};
 use crate::worker::{self, Link};
 
 const LOG_PREFIX: &str = "[aigakira-udp]";
@@ -40,6 +43,8 @@ pub struct AigakiraPlugin {
     snap: Snapshot,
     last_discrete: Option<Discrete>,
     link: Option<Link>,
+    tracking: Option<tracking::Link>,
+    limits: Limits,
     clock: FrameClock,
     /// Game time that passed up to the frame being collected.
     step_us: u64,
@@ -47,19 +52,47 @@ pub struct AigakiraPlugin {
 
 impl AigakiraPlugin {
     fn publish(&mut self) {
-        let Some(link) = &self.link else { return };
         let discrete = self.snap.discrete();
         let changed = self.last_discrete != Some(discrete);
-        if link.publish(&self.snap, changed) {
+        let udp = self.link.as_ref().is_none_or(|l| l.publish(&self.snap, changed));
+        let tracking = self.tracking.as_ref().is_none_or(|l| l.publish(&self.snap, changed));
+        if udp && tracking {
             self.last_discrete = Some(discrete);
         }
     }
 
+    fn record(&mut self, record: Record) {
+        if let Some(link) = &mut self.tracking {
+            link.record(record);
+        }
+    }
+
+    fn bus(&mut self, cfg: ConfigurationEvent<'_>) {
+        let route = cfg.has_attributes().then(|| bus_route(cfg));
+        let s = &mut self.snap;
+        // The game also reports "no coach job" when there was none.
+        let news = route.is_some() || s.bus.is_some();
+        s.bus_rev = s.bus_rev.wrapping_add(1);
+        s.bus = cfg.has_attributes().then(|| bus_job(cfg));
+        if news {
+            self.record(Record::Bus { bus: route });
+        }
+        self.publish();
+    }
+
     fn job(&mut self, cfg: ConfigurationEvent<'_>, kind: JobKind) {
         let s = &mut self.snap;
+        let had_job = s.job_present;
+        let mut record = None;
         if cfg.has_attributes() {
             s.job_present = true;
             s.job = job_info(cfg, kind);
+            record = Some(Box::new(JobRecord {
+                job: s.job,
+                prio_cargo: cfg.get(ext::PRIO_CARGO),
+                prio_time: cfg.get(ext::PRIO_TIME),
+                prio_vehicle: cfg.get(ext::PRIO_VEHICLE),
+            }));
         } else if !s.job_present || s.job.kind == kind {
             s.job_present = false;
             s.job = JobInfo::default();
@@ -68,6 +101,9 @@ impl AigakiraPlugin {
             return;
         }
         s.job_rev = s.job_rev.wrapping_add(1);
+        if had_job || record.is_some() {
+            self.record(Record::Job { job: record });
+        }
         self.publish();
     }
 }
@@ -80,15 +116,14 @@ fn session_id() -> u32 {
     nanos ^ std::process::id().rotate_left(16)
 }
 
-#[allow(clippy::cast_possible_truncation)] // settings are at most 300, f32 is plenty
-fn overspeed(t: &TrackingSettings, game: Game) -> Overspeed {
+/// From the settings file, which has one ceiling per game.
+fn limits(t: &TrackingSettings, game: Game) -> Limits {
     let ceiling_ms = match game {
         Game::EuroTruckSimulator2 => t.ceiling_ets2_kmh / 3.6,
         Game::AmericanTruckSimulator => t.ceiling_ats_mph * 0.447_04,
         Game::Other => 0.0,
     };
-    let grace = Duration::try_from_secs_f64(t.grace_s).unwrap_or_default();
-    Overspeed::new(ceiling_ms as f32, u64::try_from(grace.as_micros()).unwrap_or(u64::MAX))
+    Limits::new(ceiling_ms, ceiling_ms, t.grace_s)
 }
 
 fn fixed<const N: usize>(v: Option<&std::ffi::CStr>) -> FixedStr<N> {
@@ -154,6 +189,31 @@ fn bus_job(cfg: ConfigurationEvent<'_>) -> BusJob {
         passengers_out: at(cfg, now, ext::PASSENGERS_OUT),
         prev_arrival_min: at(cfg, prev, ext::ARRIVAL_PLANNED),
         prev_arrived_min: at(cfg, prev, ext::ARRIVAL_ACTUAL),
+    }
+}
+
+/// The whole coach job; `bus_job` has only the current stage.
+fn bus_route(cfg: ConfigurationEvent<'_>) -> BusRoute {
+    let stages = cfg.get(ext::BUS_STAGES_COUNT).unwrap_or(0);
+    let stop = |i: SdkIndex| BusStop {
+        src: fixed(cfg.get_at(ext::SOURCE_STOP_NAME, i)),
+        src_id: fixed(cfg.get_at(ext::SOURCE_STOP_ID, i)),
+        dst: fixed(cfg.get_at(ext::DESTINATION_STOP_NAME, i)),
+        dst_id: fixed(cfg.get_at(ext::DESTINATION_STOP_ID, i)),
+        departure_min: cfg.get_at(ext::DEPARTURE_PLANNED, i),
+        departed_min: cfg.get_at(ext::DEPARTURE_ACTUAL, i),
+        arrival_min: cfg.get_at(ext::ARRIVAL_PLANNED, i),
+        arrived_min: cfg.get_at(ext::ARRIVAL_ACTUAL, i),
+        passengers_in: cfg.get_at(ext::PASSENGERS_IN, i),
+        passengers_out: cfg.get_at(ext::PASSENGERS_OUT, i),
+    };
+    BusRoute {
+        stages,
+        stage: cfg.get(ext::BUS_STAGES_CURRENT).unwrap_or(0),
+        market: fixed(cfg.get(ext::BUS_JOB_MARKET)),
+        income: cfg.get(attr::INCOME),
+        planned_km: cfg.get(attr::PLANNED_DISTANCE_KM),
+        stops: (0..stages.min(MAX_STOPS)).filter_map(SdkIndex::new).map(stop).collect(),
     }
 }
 
@@ -327,7 +387,15 @@ impl TelemetryPlugin for AigakiraPlugin {
             ctx.message(format_args!("{LOG_PREFIX} settings: {path_text}"));
         }
         let settings = loaded.settings;
-        self.snap.over = overspeed(&settings.tracking, game_kind);
+        self.limits = limits(&settings.tracking, game_kind);
+        self.snap.over.set_limits(&self.limits, false);
+
+        if settings.tracking.trukari {
+            match tracking::start(meta.clone(), self.snap) {
+                Ok(link) => self.tracking = Some(link),
+                Err(e) => ctx.error(format_args!("{LOG_PREFIX} could not start the Trukari connection ({e})")),
+            }
+        }
 
         if !settings.udp.enabled {
             ctx.message(format_args!("{LOG_PREFIX} UDP streaming disabled in settings"));
@@ -463,6 +531,16 @@ impl TelemetryPlugin for AigakiraPlugin {
             }
             TelemetryEvent::FrameEnd => {
                 let step = std::mem::take(&mut self.step_us);
+                if let Some(link) = &self.tracking {
+                    if let Some(limits) = link.take_limits() {
+                        self.limits = limits;
+                    }
+                    if let Some(line) = link.take_log() {
+                        ctx.message(format_args!("{LOG_PREFIX} {line}"));
+                    }
+                }
+                let car = self.snap.job_present && self.snap.job.kind == JobKind::Car;
+                self.snap.over.set_limits(&self.limits, car);
                 if self.snap.truck_present && !self.snap.paused {
                     self.snap.over.update(self.snap.speed_ms, step);
                 }
@@ -498,14 +576,12 @@ impl TelemetryPlugin for AigakiraPlugin {
             TelemetryEvent::Configuration(cfg) if cfg.is(ids::JOB) => self.job(cfg, JobKind::Freight),
             TelemetryEvent::Configuration(cfg) if cfg.is(ext::CONFIG_CAR_JOB) => self.job(cfg, JobKind::Car),
             TelemetryEvent::Configuration(cfg) if cfg.is(ext::CONFIG_BUS_JOB) => {
-                let s = &mut self.snap;
-                s.bus_rev = s.bus_rev.wrapping_add(1);
-                s.bus = cfg.has_attributes().then(|| bus_job(cfg));
-                self.publish();
+                self.bus(cfg);
             }
             TelemetryEvent::Gameplay(e) => {
                 let game_time = self.snap.caps.game_time.then_some(self.snap.game_time_min);
-                self.snap.events.push(event_kind(e), worker::unix_ms(), game_time);
+                let event = self.snap.events.push(event_kind(e), worker::unix_ms(), game_time);
+                self.record(Record::Event { event });
                 self.publish();
             }
             _ => {}
@@ -513,6 +589,10 @@ impl TelemetryPlugin for AigakiraPlugin {
     }
 
     fn shutdown(&mut self, ctx: &mut PluginContext<'_>) {
+        if let Some(link) = self.tracking.take() {
+            let joined = link.shutdown();
+            ctx.message(format_args!("{LOG_PREFIX} Trukari connection stopped, worker joined: {joined}"));
+        }
         if let Some(link) = self.link.take() {
             let r = link.shutdown();
             ctx.message(format_args!(

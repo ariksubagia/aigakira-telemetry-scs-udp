@@ -40,6 +40,8 @@ impl Default for UdpSettings {
 /// plugin never limits anything.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackingSettings {
+    /// Connect to the Trukari daemon on this PC.
+    pub trukari: bool,
     pub ceiling_ets2_kmh: f64,
     pub ceiling_ats_mph: f64,
     /// Shorter stretches above the ceiling are not counted.
@@ -48,7 +50,7 @@ pub struct TrackingSettings {
 
 impl Default for TrackingSettings {
     fn default() -> Self {
-        Self { ceiling_ets2_kmh: 100.0, ceiling_ats_mph: 70.0, grace_s: 10.0 }
+        Self { trukari: true, ceiling_ets2_kmh: 100.0, ceiling_ats_mph: 70.0, grace_s: 10.0 }
     }
 }
 
@@ -94,7 +96,11 @@ targets = {targets}
 hz = {hz}
 
 [tracking]
-# Speed ceilings for the overspeed counters ("over" in the datagram).
+# Send jobs to the Trukari app if it runs on this PC (docs/tracking-channel.md).
+trukari = {trukari}
+
+# Speed ceilings for the overspeed counters ("over" in the datagram). While
+# Trukari is connected, its values are used instead.
 ceiling_ets2_kmh = {ets2:?}
 ceiling_ats_mph = {ats:?}
 # Seconds above the ceiling that are ignored each time.
@@ -103,6 +109,7 @@ grace_s = {grace:?}
         udp_enabled = d.udp.enabled,
         targets = string_array(&d.udp.targets),
         hz = d.udp.hz,
+        trukari = d.tracking.trukari,
         ets2 = d.tracking.ceiling_ets2_kmh,
         ats = d.tracking.ceiling_ats_mph,
         grace = d.tracking.grace_s,
@@ -184,6 +191,7 @@ pub fn parse(text: &str, warnings: &mut Vec<String>) -> Settings {
     read!("udp", "enabled", as_bool, "true or false", s.udp.enabled);
     read!("udp", "targets", as_strings, "a list of \"host:port\" strings", s.udp.targets);
     read!("udp", "hz", as_u32, "a whole number", s.udp.hz);
+    read!("tracking", "trukari", as_bool, "true or false", s.tracking.trukari);
     read!("tracking", "ceiling_ets2_kmh", as_speed, "a number from 1 to 300", s.tracking.ceiling_ets2_kmh);
     read!("tracking", "ceiling_ats_mph", as_speed, "a number from 1 to 300", s.tracking.ceiling_ats_mph);
     read!("tracking", "grace_s", as_grace, "a number from 0 to 600", s.tracking.grace_s);
