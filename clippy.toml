@@ -1,0 +1,6 @@
+# Tests may unwrap, expect, panic and index; plugin code never: a panic must
+# not be able to reach the game.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

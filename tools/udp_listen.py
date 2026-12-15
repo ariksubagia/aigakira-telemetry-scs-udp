@@ -4,6 +4,8 @@
     python3 tools/udp_listen.py                 # one status line per packet
     python3 tools/udp_listen.py --changes       # print only indicator/state changes
     python3 tools/udp_listen.py --raw           # dump raw JSON
+    python3 tools/udp_listen.py --events        # gameplay events, jobs, rest/break and overspeed changes
+    python3 tools/udp_listen.py --events --record run.jsonl   # also save every datagram (one per line)
     python3 tools/udp_listen.py --port 45454 --host 127.0.0.1
 
 Reports invalid JSON, schema mismatch, oversize datagrams, sequence gaps
@@ -16,7 +18,7 @@ import sys
 import time
 
 SCHEMA = "aigakira.scs.telemetry/1"
-MAX_DATAGRAM = 3072
+MAX_DATAGRAM = 4096
 STALE_MS = 1000
 
 
@@ -55,6 +57,19 @@ def discrete(p):
     }
 
 
+def tracking(p):
+    """Slow-changing values worth seeing next to the events."""
+    job, bus, over = p.get("job"), p.get("bus"), p.get("over") or {}
+    return {
+        "paused": p["paused"],
+        "job": job and {k: job.get(k) for k in ("kind", "cargo_id", "src_city_id", "dst_city_id", "market", "delivery_min")},
+        "bus": bus,
+        "rest_stop_min": p.get("rest_stop_min"), "mandatory_break_min": p.get("mandatory_break_min"),
+        "mp_offset_min": p.get("mp_offset_min"),
+        "over_counted_s": over.get("counted_s"),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1")
@@ -62,7 +77,10 @@ def main():
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--raw", action="store_true", help="print raw JSON")
     mode.add_argument("--changes", action="store_true", help="print only discrete state changes")
+    mode.add_argument("--events", action="store_true", help="print gameplay events and tracking values")
+    ap.add_argument("--record", metavar="FILE", help="append every datagram to FILE, one JSON object per line")
     args = ap.parse_args()
+    record = open(args.record, "ab", buffering=0) if args.record else None
     sys.stdout.reconfigure(line_buffering=True)  # stay live when piped to a file/tee
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -73,6 +91,7 @@ def main():
     sid = last_seq = None
     received = dropped = 0
     prev = {}
+    last_event = 0
     while True:
         try:
             data, _ = sock.recvfrom(65535)
@@ -93,12 +112,15 @@ def main():
             print(f"!! unexpected schema {p.get('schema')!r}", file=sys.stderr)
             continue
 
+        if record:
+            record.write(data + b"\n")
         received += 1
         if p["sid"] != sid:
             if sid is not None:
                 print(f"== plugin restarted (sid {sid} -> {p['sid']})", file=sys.stderr)
             print(f"== session sid={p['sid']} game={p['game']} schema={p['game_ver']}", file=sys.stderr)
             sid, last_seq, prev = p["sid"], None, {}
+            last_event = 0
         elif last_seq is not None:
             gap = p["seq"] - last_seq - 1
             if gap > 0:
@@ -112,14 +134,22 @@ def main():
 
         if args.raw:
             print(data.decode())
-        elif args.changes:
-            cur = discrete(p)
+        elif args.events:
+            for e in p.get("events", []):
+                # Repeated for 5 s; the id tells repeats apart.
+                if e["id"] > last_event:
+                    if e["id"] > last_event + 1:
+                        print(f"!! missed event(s) before id {e['id']}", file=sys.stderr)
+                    last_event = e["id"]
+                    print(f"{time.strftime('%H:%M:%S')} EVENT {json.dumps(e, ensure_ascii=False)}")
+        if args.changes or args.events:
+            cur = tracking(p) if args.events else discrete(p)
             diff = {k: v for k, v in cur.items() if k not in prev or prev[k] != v}
             if diff:
                 ts = time.strftime("%H:%M:%S")
                 print(f"{ts} seq={p['seq']} " + " ".join(f"{k}={json.dumps(v)}" for k, v in diff.items()))
             prev = cur
-        else:
+        elif not args.raw:
             print(summary(p))
 
         if not p["alive"]:

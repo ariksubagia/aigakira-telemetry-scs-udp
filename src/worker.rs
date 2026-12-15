@@ -23,6 +23,8 @@ use crate::snapshot::{self, Envelope, SessionMeta, Snapshot};
 
 /// How long `shutdown` waits for the worker before detaching it.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
+/// Pause before the worker starts again after a caught panic.
+const RESTART_DELAY: Duration = Duration::from_millis(250);
 
 struct Published {
     snapshot: Snapshot,
@@ -89,11 +91,8 @@ pub fn start(config: &Config, meta: SessionMeta, initial: Snapshot) -> io::Resul
     let thread = thread::Builder::new()
         .name("aigakira-udp".to_owned())
         .spawn(move || {
-            // A panic here stays on this thread (it is not an FFI boundary),
-            // but catch it anyway so `done` is always signalled.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run(&sockets, interval, &meta, &worker_shared, &wake_rx);
-            }));
+            let mut seq = 0;
+            supervise(&worker_shared.stop, || run(&sockets, interval, &meta, &worker_shared, &wake_rx, &mut seq));
             let _ = done_tx.try_send(());
         })?;
 
@@ -106,11 +105,22 @@ pub fn start(config: &Config, meta: SessionMeta, initial: Snapshot) -> io::Resul
     })
 }
 
+/// Runs `work` until it returns; after a panic it starts again, unless the
+/// plugin is stopping. The panic hook keeps the message for the game log.
+fn supervise(stop: &AtomicBool, mut work: impl FnMut()) {
+    while std::panic::catch_unwind(std::panic::AssertUnwindSafe(&mut work)).is_err() {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        thread::sleep(RESTART_DELAY);
+    }
+}
+
 fn lock(m: &Mutex<Published>) -> MutexGuard<'_, Published> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn unix_ms() -> u64 {
+pub fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -122,8 +132,8 @@ fn run(
     meta: &SessionMeta,
     shared: &Shared,
     wake: &Receiver<()>,
+    seq: &mut u64,
 ) {
-    let mut seq: u64 = 0;
     loop {
         let woke = wake.recv_timeout(interval);
         let stopping =
@@ -135,11 +145,13 @@ fn run(
             (guard.snapshot, guard.at)
         };
         let env = Envelope {
-            seq,
+            seq: *seq,
             ts_ms: unix_ms(),
             age_ms: u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX),
             alive: !stopping,
         };
+        // Counted before encoding, so a restart never repeats a number.
+        *seq = seq.wrapping_add(1);
         let payload = snapshot::encode(&snapshot, meta, env);
         if payload.len() > snapshot::MAX_DATAGRAM {
             shared.oversize.fetch_add(1, Ordering::Relaxed);
@@ -152,7 +164,6 @@ fn run(
                 Err(_) => shared.send_errors.fetch_add(1, Ordering::Relaxed),
             };
         }
-        seq = seq.wrapping_add(1);
 
         if stopping {
             break;
@@ -162,12 +173,13 @@ fn run(
 
 impl Link {
     /// Game thread: hand over the newest snapshot without ever blocking.
-    pub fn publish(&self, snapshot: &Snapshot, wake: bool) {
+    /// `false` if the worker was busy; the next frame has the same data again.
+    pub fn publish(&self, snapshot: &Snapshot, wake: bool) -> bool {
         let mut guard = match self.shared.latest.try_lock() {
             Ok(g) => g,
             Err(TryLockError::Poisoned(p)) => p.into_inner(),
             // Worker is copying right now; the next frame will publish again.
-            Err(TryLockError::WouldBlock) => return,
+            Err(TryLockError::WouldBlock) => return false,
         };
         guard.snapshot = *snapshot;
         guard.at = Instant::now();
@@ -179,6 +191,7 @@ impl Link {
                 Ok(()) | Err(TrySendError::Full(())) | Err(TrySendError::Disconnected(())) => {}
             }
         }
+        true
     }
 
     /// Game thread: stop the worker, sending a final `alive:false` datagram.
@@ -234,7 +247,7 @@ mod tests {
         s.lblinker = true;
         link.publish(&s, true);
 
-        let mut buf = [0u8; 2048];
+        let mut buf = [0u8; 4096];
         let mut saw_blinker = false;
         for _ in 0..3 {
             let n = rx.recv(&mut buf).unwrap();
@@ -263,6 +276,49 @@ mod tests {
     }
 
     #[test]
+    fn a_panicking_worker_starts_again() {
+        let stop = AtomicBool::new(false);
+        let mut runs = 0;
+        supervise(&stop, || {
+            runs += 1;
+            assert!(runs > 2, "forced panic");
+        });
+        assert_eq!(runs, 3);
+
+        stop.store(true, Ordering::Release);
+        let mut runs = 0;
+        supervise(&stop, || {
+            runs += 1;
+            panic!("forced panic");
+        });
+        assert_eq!(runs, 1, "no restart while stopping");
+    }
+
+    /// One event reaches the receiver several times with the same id, so one
+    /// lost datagram does not lose it.
+    #[test]
+    fn an_event_is_repeated_with_the_same_id() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let target = rx.local_addr().unwrap().to_string();
+        let config = Config::from_values(Some(target.as_str()), Some("50"));
+        let meta = SessionMeta { sid: 1, game: "ats", game_ver: "1.8".to_owned() };
+        let mut s = Snapshot::new(Caps::default());
+        let link = start(&config, meta, s).unwrap();
+        s.events.push(crate::events::EventKind::Tollgate { amount: Some(12) }, 5, Some(7));
+        while !link.publish(&s, true) {}
+        let mut buf = [0u8; 4096];
+        let mut ids = Vec::new();
+        for _ in 0..20 {
+            let n = rx.recv(&mut buf).unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&buf[..n]).unwrap();
+            ids.extend(v["events"].as_array().unwrap().iter().filter_map(|e| e["id"].as_u64()));
+        }
+        link.shutdown();
+        assert!(ids.len() >= 10 && ids.iter().all(|id| *id == 1), "{ids:?}");
+    }
+
+    #[test]
     fn every_target_receives_every_datagram() {
         let a = UdpSocket::bind("127.0.0.1:0").unwrap();
         let b = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -278,7 +334,7 @@ mod tests {
         let link = start(&config, meta, Snapshot::new(Caps::default())).unwrap();
         assert_eq!(link.local_addrs.len(), 3);
 
-        let mut buf = [0u8; 2048];
+        let mut buf = [0u8; 4096];
         let seqs = |rx: &UdpSocket, buf: &mut [u8]| -> Vec<u64> {
             (0..5)
                 .map(|_| {
