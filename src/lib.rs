@@ -5,7 +5,8 @@
 //! (Windows build, also under Steam Proton) or `bin/linux_x64/plugins/`
 //! (native Linux build). Truck telemetry is collected on the game thread into
 //! a plain snapshot and streamed as compact JSON datagrams by a background
-//! worker thread, so the SDK callbacks never block on I/O.
+//! worker thread, so the SDK callbacks never block on I/O. A second thread talks
+//! to the Trukari daemon, if it runs (`tracking`).
 //!
 //! The SDK FFI, the two loader exports and per-entry-point panic containment
 //! are provided by `scs-sdk-plugin`. Every module is `#![forbid(unsafe_code)]`.
@@ -18,6 +19,7 @@ mod plugin;
 mod sdk_ext;
 mod settings;
 mod snapshot;
+mod tracking;
 mod worker;
 
 // Generates exactly `scs_telemetry_init` and `scs_telemetry_shutdown`

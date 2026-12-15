@@ -115,12 +115,14 @@ pub struct EventLog {
 impl EventLog {
     pub const EMPTY: Self = Self { slots: [None; SLOTS], last_id: 0 };
 
-    pub fn push(&mut self, kind: EventKind, ts: u64, game_time_min: Option<u32>) {
+    pub fn push(&mut self, kind: EventKind, ts: u64, game_time_min: Option<u32>) -> GameEvent {
         self.last_id = self.last_id.wrapping_add(1);
+        let event = GameEvent { id: self.last_id, ts, game_time_min, at: Instant::now(), kind };
         self.slots.rotate_left(1);
         if let Some(last) = self.slots.last_mut() {
-            *last = Some(GameEvent { id: self.last_id, ts, game_time_min, at: Instant::now(), kind });
+            *last = Some(event);
         }
+        event
     }
 
     pub const fn last_id(&self) -> u32 {
