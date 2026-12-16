@@ -6,7 +6,7 @@ Windows x64 DLL for the game under **Steam Proton** (Wine sockets are native
 Linux sockets, so `127.0.0.1` reaches Linux receivers) and as a Linux `.so`
 for the **native Linux** game.
 
-For an in-game HUD overlay, install the companion **`aigakira-scs-overlay`**
+For an in-game HUD overlay, install the companion **`aigakira-trukari-overlay`**
 plugin, which listens on `127.0.0.1:45455` (one of the default UDP targets).
 For a live phone/browser GPS map, install **`aigakira-scs-map`**, which listens
 on `127.0.0.1:45457`.
@@ -17,7 +17,7 @@ ETS2 game thread (Proton)                      background thread                
 SDK channel callbacks ──► Snapshot (plain Copy struct)
 FrameEnd / Paused / Started / Config
         │  Mutex::try_lock (never waits)  ──►  latest snapshot ──► serde_json ──► UDP ──► 127.0.0.1:45454 (Touch Portal)
-        └─ sync_channel(1).try_send on a    ──►  wake: send now                  ├──► 127.0.0.1:45455 (aigakira-scs-overlay)
+        └─ sync_channel(1).try_send on a    ──►  wake: send now                  ├──► 127.0.0.1:45455 (aigakira-trukari-overlay)
            discrete change (blinker, cruise…)    else every 1/Hz s               └──► 127.0.0.1:45457 (aigakira-scs-map)
 ```
 

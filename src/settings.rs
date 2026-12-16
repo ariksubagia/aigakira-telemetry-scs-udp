@@ -24,7 +24,7 @@ impl Default for UdpSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            // 45454: Touch Portal / general listeners; 45455: aigakira-scs-overlay; 45457: aigakira-scs-map; 45458: aigakira-touchme.
+            // 45454: Touch Portal / general listeners; 45455: aigakira-trukari-overlay; 45457: aigakira-scs-map; 45458: aigakira-touchme.
             targets: vec![
                 "127.0.0.1:45454".into(),
                 "127.0.0.1:45455".into(),
@@ -83,13 +83,13 @@ pub fn template() -> String {
 # game for changes to take effect.
 
 [udp]
-# Stream telemetry as JSON over UDP (for Touch Portal, aigakira-scs-overlay,
+# Stream telemetry as JSON over UDP (for Touch Portal, aigakira-trukari-overlay,
 # or tools/udp_listen.py).
 enabled = {udp_enabled}
 
 # Receivers as "host:port". The AIGAKIRA_UDP_TARGET environment variable
 # (comma-separated) overrides this.
-# Defaults: 45454 (Touch Portal / listeners), 45455 (aigakira-scs-overlay), 45457 (aigakira-scs-map), 45458 (aigakira-touchme).
+# Defaults: 45454 (Touch Portal / listeners), 45455 (aigakira-trukari-overlay), 45457 (aigakira-scs-map), 45458 (aigakira-touchme).
 targets = {targets}
 
 # Datagrams per second, 1 to 120. AIGAKIRA_UDP_HZ overrides this.

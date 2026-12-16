@@ -12,7 +12,7 @@ use std::time::Duration;
 pub const ENV_TARGET: &str = "AIGAKIRA_UDP_TARGET";
 pub const ENV_HZ: &str = "AIGAKIRA_UDP_HZ";
 
-/// Default receivers: Touch Portal (45454), aigakira-scs-overlay (45455), aigakira-scs-map (45457), and aigakira-touchme (45458).
+/// Default receivers: Touch Portal (45454), aigakira-trukari-overlay (45455), aigakira-scs-map (45457), and aigakira-touchme (45458).
 /// Several comma-separated receivers are allowed (a UDP port can only be bound
 /// by one program).
 pub const DEFAULT_TARGET: &str = "127.0.0.1:45454,127.0.0.1:45455,127.0.0.1:45457,127.0.0.1:45458";
