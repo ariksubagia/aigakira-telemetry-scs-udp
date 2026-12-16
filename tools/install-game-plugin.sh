@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds the telemetry plugin and installs it into every ETS2/ATS found in the
 # user's Steam libraries:
-#   * Windows game under Proton → bin/win_x64/plugins/aigakira-telemetry-scs-udp.dll
-#   * native Linux game         → bin/linux_x64/plugins/aigakira-telemetry-scs-udp.so
+#   * Windows game under Proton → bin/win_x64/plugins/aigakira-trukari-telemetry.dll
+#   * native Linux game         → bin/linux_x64/plugins/aigakira-trukari-telemetry.so
 #
 #   tools/install-game-plugin.sh            # build + install
 #   tools/install-game-plugin.sh --dry-run  # only show what would be done
@@ -18,8 +18,8 @@ cd "$ROOT"
 if [ "$DRY" = 0 ]; then
   "$ROOT/tools/build.sh"
 fi
-DLL="dist/aigakira-telemetry-scs-udp.dll"
-SO="dist/aigakira-telemetry-scs-udp.so"
+DLL="dist/aigakira-trukari-telemetry.dll"
+SO="dist/aigakira-trukari-telemetry.so"
 
 # Steam library roots (native and Flatpak Steam), plus extra ones from libraryfolders.vdf.
 LIBS=""
@@ -43,9 +43,9 @@ echo "$LIBS" | sort -u | while IFS= read -r lib; do
     for kind in win_x64 linux_x64; do
       [ -d "$dir/$kind" ] || continue
       if [ "$kind" = win_x64 ]; then
-        src="$DLL"; name=aigakira-telemetry-scs-udp.dll; old=aigakira_telemetry_ets2_udp.dll
+        src="$DLL"; name=aigakira-trukari-telemetry.dll; old=aigakira_telemetry_ets2_udp.dll
       else
-        src="$SO"; name=aigakira-telemetry-scs-udp.so; old=aigakira_telemetry_ets2_udp.so
+        src="$SO"; name=aigakira-trukari-telemetry.so; old=aigakira_telemetry_ets2_udp.so
       fi
       dest="$dir/$kind/plugins/$name"
       echo "$game ($kind): $dest"

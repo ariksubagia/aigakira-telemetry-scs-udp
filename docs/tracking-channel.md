@@ -5,7 +5,7 @@ Trukari daemon (server, background program of the driver). It carries the data
 jobs are made from. The UDP stream stays for displays and is never used for
 jobs.
 
-Master copy: `docs/tracking-channel.md` in `aigakira-telemetry-scs-udp`. Copy:
+Master copy: `docs/tracking-channel.md` in `aigakira-trukari-telemetry`. Copy:
 `plan/appendix-tracking-channel.md` in `aigakira-trukari-dev`. Change both
 together.
 

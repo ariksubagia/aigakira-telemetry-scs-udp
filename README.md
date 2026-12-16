@@ -1,4 +1,4 @@
-# aigakira-telemetry-scs-udp
+# aigakira-trukari-telemetry
 
 SCS Telemetry SDK plugin for **Euro Truck Simulator 2** (and ATS), built in
 Rust, that streams truck telemetry as compact JSON over UDP. It builds as a
@@ -49,17 +49,17 @@ sudo pacman -S mingw-w64-gcc          # Debian/Ubuntu: sudo apt install gcc-ming
 # unit tests (run natively on Linux: JSON encoding, size bound, UDP worker)
 cargo test
 
-# build both and stage dist/aigakira-telemetry-scs-udp.{dll,so}
+# build both and stage dist/aigakira-trukari-telemetry.{dll,so}
 tools/build.sh
 
 # or build individually:
 # the DLL (game under Proton)
 cargo build --release --target x86_64-pc-windows-gnu
-ls -l target/x86_64-pc-windows-gnu/release/aigakira_telemetry_scs_udp.dll
+ls -l target/x86_64-pc-windows-gnu/release/aigakira_trukari_telemetry.dll
 
 # the .so (native Linux game); exports the same two symbols
 cargo build --release
-nm -D --defined-only target/release/libaigakira_telemetry_scs_udp.so | grep scs_
+nm -D --defined-only target/release/libaigakira_trukari_telemetry.so | grep scs_
 ```
 
 `.cargo/config.toml` sets the MinGW linker and `+crt-static`, so the DLL needs
@@ -76,7 +76,7 @@ cargo xwin build --release --target x86_64-pc-windows-msvc
 ### Verify the exported symbols and imports
 
 ```bash
-DLL=dist/aigakira-telemetry-scs-udp.dll
+DLL=dist/aigakira-trukari-telemetry.dll
 
 file "$DLL"        # PE32+ executable (DLL) ... x86-64, for MS Windows
 
@@ -106,10 +106,10 @@ the directory for the platform Steam installed). Manually:
 ETS2="$HOME/.local/share/Steam/steamapps/common/Euro Truck Simulator 2"
 # Proton (Windows build of the game):
 mkdir -p "$ETS2/bin/win_x64/plugins"
-cp dist/aigakira-telemetry-scs-udp.dll "$ETS2/bin/win_x64/plugins/"
+cp dist/aigakira-trukari-telemetry.dll "$ETS2/bin/win_x64/plugins/"
 # native Linux build of the game:
 mkdir -p "$ETS2/bin/linux_x64/plugins"
-cp dist/aigakira-telemetry-scs-udp.so "$ETS2/bin/linux_x64/plugins/"
+cp dist/aigakira-trukari-telemetry.so "$ETS2/bin/linux_x64/plugins/"
 ```
 
 The plugin must be **inside `plugins/`**, not next to the game executable.

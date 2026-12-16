@@ -78,7 +78,7 @@ pub fn default_path() -> Option<PathBuf> {
 pub fn template() -> String {
     let d = Settings::default();
     format!(
-        r#"# aigakira-telemetry-scs-udp settings
+        r#"# aigakira-trukari-telemetry settings
 # Created automatically on the first start. Edit and save, then restart the
 # game for changes to take effect.
 

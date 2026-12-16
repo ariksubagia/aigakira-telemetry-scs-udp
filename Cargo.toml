@@ -1,5 +1,5 @@
 [package]
-name = "aigakira-telemetry-scs-udp"
+name = "aigakira-trukari-telemetry"
 version = "0.7.0"
 edition = "2024"
 # scs-sdk-plugin 0.1.1 declares rust-version 1.85 (edition 2024).
@@ -10,8 +10,8 @@ publish = false
 
 [lib]
 # Cargo crate names use underscores; tools/build.sh and tools/install-game-plugin.sh
-# stage/install them as aigakira-telemetry-scs-udp.dll and aigakira-telemetry-scs-udp.so.
-name = "aigakira_telemetry_scs_udp"
+# stage/install them as aigakira-trukari-telemetry.dll and aigakira-trukari-telemetry.so.
+name = "aigakira_trukari_telemetry"
 path = "src/lib.rs"
 crate-type = ["cdylib"]
 

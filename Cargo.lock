@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "aigakira-telemetry-scs-udp"
+name = "aigakira-trukari-telemetry"
 version = "0.7.0"
 dependencies = [
  "getrandom",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Linux receiver / verifier for aigakira-telemetry-scs-udp datagrams.
+"""Linux receiver / verifier for aigakira-trukari-telemetry datagrams.
 
     python3 tools/udp_listen.py                 # one status line per packet
     python3 tools/udp_listen.py --changes       # print only indicator/state changes
