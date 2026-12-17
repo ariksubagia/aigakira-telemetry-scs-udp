@@ -285,6 +285,7 @@ impl TelemetryPlugin for AigakiraPlugin {
             adblue: info.supports(t::ADBLUE_WARNING.availability()),
             air_emergency: info.supports(t::BRAKE_AIR_PRESSURE_EMERGENCY.availability()),
             diff_lock: info.supports(t::DIFFERENTIAL_LOCK.availability()),
+            lift_axle: info.supports(t::LIFT_AXLE.availability()),
             navigation: info.supports(t::NAVIGATION_SPEED_LIMIT.availability()),
             navigation_distance: info.supports(t::NAVIGATION_DISTANCE.availability()),
             navigation_time: info.supports(t::NAVIGATION_TIME.availability()),
@@ -363,6 +364,10 @@ impl TelemetryPlugin for AigakiraPlugin {
         ctx.subscribe_optional(t::ADBLUE_WARNING)?; // ETS2-only 1.12
         ctx.subscribe_optional(t::BRAKE_AIR_PRESSURE_EMERGENCY)?; // ETS2 1.01
         ctx.subscribe_optional(t::DIFFERENTIAL_LOCK)?; // ETS2 1.17
+        ctx.subscribe_optional(t::LIFT_AXLE)?; // ETS2 1.17; ATS 1.04
+        ctx.subscribe_optional(t::LIFT_AXLE_INDICATOR)?;
+        ctx.subscribe_optional(t::TRAILER_LIFT_AXLE)?;
+        ctx.subscribe_optional(t::TRAILER_LIFT_AXLE_INDICATOR)?;
         ctx.subscribe_optional(t::NAVIGATION_SPEED_LIMIT)?; // ETS2 1.12
         ctx.subscribe_optional(t::NAVIGATION_DISTANCE)?; // ETS2 1.12; ATS 1.00
         ctx.subscribe_optional(t::NAVIGATION_TIME)?; // ETS2 1.12; ATS 1.00
@@ -509,6 +514,10 @@ impl TelemetryPlugin for AigakiraPlugin {
             t::ELECTRIC_ENABLED => electric_on,
             t::WIPERS => wipers,
             t::DIFFERENTIAL_LOCK => diff_lock,
+            t::LIFT_AXLE => lift_axle,
+            t::LIFT_AXLE_INDICATOR => lift_axle_indicator,
+            t::TRAILER_LIFT_AXLE => trailer_lift_axle,
+            t::TRAILER_LIFT_AXLE_INDICATOR => trailer_lift_axle_indicator,
             t::BRAKE_AIR_PRESSURE_WARNING => warn_air,
             t::BRAKE_AIR_PRESSURE_EMERGENCY => warn_air_emergency,
             t::OIL_PRESSURE_WARNING => warn_oil,

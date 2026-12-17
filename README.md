@@ -178,7 +178,7 @@ fields you do not know. Use a receive buffer of at least 4096 bytes.
 One JSON object per datagram (whitespace added here):
 
 ```json
-{"schema":"aigakira.scs.telemetry/1","schema_rev":2,"seq":1834,"sid":2718281828,"ts":1763577600123,
+{"schema":"aigakira.scs.telemetry/1","schema_rev":3,"seq":1834,"sid":2718281828,"ts":1763577600123,
  "age_ms":12,"alive":true,"game":"ets2","game_ver":"1.18","paused":false,"truck":true,
  "drive":{"speed_ms":22.21,"speed_kmh":80.0,"rpm":1150.0,"rpm_max":2500.0,"gear":10,"dgear":10,
           "gear_label":"10","gears_fwd":12,"gears_rev":2},
@@ -189,6 +189,7 @@ One JSON object per datagram (whitespace added here):
  "ind":{"lblinker":false,"rblinker":true,"hazard":false,"lblinker_lamp":false,"rblinker_lamp":true,
         "park_brake":false,"engine_brake":false,"retarder":0,"retarder_steps":4,
         "engine":true,"electric":true,"wipers":false,"diff_lock":false},
+ "axle":{"truck_active":true,"truck_indicator":false,"trailer_active":true,"trailer_indicator":false},
  "lights":{"parking":true,"low":true,"high":false,"beacon":false,"brake":false,"reverse":false,
            "aux_front":0,"aux_roof":0},
  "warn":{"air":false,"air_emerg":false,"oil":false,"water":false,"battery":false,"adblue":false},
@@ -206,7 +207,8 @@ One JSON object per datagram (whitespace added here):
 
 | Field | Notes |
 |---|---|
-| `schema_rev` | `2` since gameplay events were added (0.6.0); missing before. |
+| `schema_rev` | `3` since the lift axles were added; `2` since gameplay events were added (0.6.0); missing before. |
+| `axle` | Lift axles (ETS2 1.17+, ATS 1.04+). `truck_active` / `trailer_active`: `true` = the axle is down and carries load, `false` = lifted (the control, so what the driver set). `truck_indicator` / `trailer_indicator`: the dashboard lamp. All `null` without a truck or on a game without the channels; the trailer values mean something only while a trailer is attached. `ind.wipers` and `ind.engine_brake` are the wiper and engine brake switches. |
 | `seq` | +1 per datagram. A gap means loss; a backwards step with the same `sid` means reordering. |
 | `sid` | Changes on every plugin load. Reset your `seq` tracking when it changes. |
 | `age_ms` | Time since the game thread last published. It rises during loading screens or stalls, so treat > ~1000 as stale. |

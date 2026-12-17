@@ -30,6 +30,10 @@
 //! | electric_on           | truck.electric.enabled               | bool |                             |
 //! | wipers                | truck.wipers                         | bool |                             |
 //! | diff_lock             | truck.differential_lock (ETS2 1.17+) | bool |                             |
+//! | lift_axle             | truck.lift_axle (ETS2 1.17+, ATS 1.04+) | bool | control set to lifted        |
+//! | lift_axle_indicator   | truck.lift_axle.indicator            | bool | indicator lamp lit          |
+//! | trailer_lift_axle     | truck.trailer.lift_axle              | bool | control set to lifted        |
+//! | trailer_lift_axle_indicator | truck.trailer.lift_axle.indicator | bool | indicator lamp lit       |
 //! | warn_air              | truck.brake.air.pressure.warning     | bool |                             |
 //! | warn_air_emergency    | truck.brake.air.pressure.emergency (ETS2 1.01+) | bool |                  |
 //! | warn_oil              | truck.oil.pressure.warning           | bool |                             |
@@ -66,7 +70,7 @@ use crate::overspeed::Overspeed;
 /// when a field is removed or changes its meaning.
 pub const SCHEMA: &str = "aigakira.scs.telemetry/1";
 /// Goes up when fields are added. 1 (or missing) = before gameplay events.
-pub const SCHEMA_REV: u32 = 2;
+pub const SCHEMA_REV: u32 = 3;
 /// Hard ceiling for one datagram: the smallest receive buffer in use (map and
 /// overlay). Events that do not fit wait for the next datagram.
 pub const MAX_DATAGRAM: usize = 4096;
@@ -250,6 +254,7 @@ pub struct Caps {
     pub adblue: bool,
     pub air_emergency: bool,
     pub diff_lock: bool,
+    pub lift_axle: bool,
     pub navigation: bool,
     pub navigation_distance: bool,
     pub navigation_time: bool,
@@ -309,6 +314,11 @@ pub struct Snapshot {
     pub electric_on: bool,
     pub wipers: bool,
     pub diff_lock: bool,
+    /// Lift axle control is set to lifted (the SDK value; `axle.*_active` is the opposite).
+    pub lift_axle: bool,
+    pub lift_axle_indicator: bool,
+    pub trailer_lift_axle: bool,
+    pub trailer_lift_axle_indicator: bool,
 
     // lights
     pub light_parking: bool,
@@ -406,6 +416,10 @@ impl Snapshot {
             electric_on: false,
             wipers: false,
             diff_lock: false,
+            lift_axle: false,
+            lift_axle_indicator: false,
+            trailer_lift_axle: false,
+            trailer_lift_axle_indicator: false,
             light_parking: false,
             light_low_beam: false,
             light_high_beam: false,
@@ -520,6 +534,10 @@ impl Snapshot {
             self.warn_battery,
             self.warn_adblue,
             self.job_present,
+            self.lift_axle,
+            self.lift_axle_indicator,
+            self.trailer_lift_axle,
+            self.trailer_lift_axle_indicator,
         ];
         let bits = flags
             .iter()
@@ -601,6 +619,7 @@ struct Wire<'a> {
     fuel: Fuel,
     cruise: Cruise,
     ind: Indicators,
+    axle: Axles,
     lights: Lights,
     warn: Warnings,
     nav: Nav,
@@ -747,6 +766,18 @@ struct Indicators {
     electric: bool,
     wipers: bool,
     diff_lock: Option<bool>,
+}
+
+/// Lift axles. `*_active` follows the control: `true` = the axle is down and
+/// carries load, `false` = lifted. `*_indicator` is the dashboard lamp. `null`
+/// without a truck or on a game that has no lift axle channels. The trailer
+/// values mean something only while a trailer is attached.
+#[derive(Serialize)]
+struct Axles {
+    truck_active: Option<bool>,
+    truck_indicator: Option<bool>,
+    trailer_active: Option<bool>,
+    trailer_indicator: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -927,6 +958,16 @@ pub fn encode(snapshot: &Snapshot, meta: &SessionMeta, env: Envelope) -> Vec<u8>
             wipers: s.wipers,
             diff_lock: opt(c.diff_lock, s.diff_lock),
         },
+        axle: {
+            // Without a truck there is no axle to report.
+            let known = c.lift_axle && s.truck_present;
+            Axles {
+                truck_active: opt(known, !s.lift_axle),
+                truck_indicator: opt(known, s.lift_axle_indicator),
+                trailer_active: opt(known, !s.trailer_lift_axle),
+                trailer_indicator: opt(known, s.trailer_lift_axle_indicator),
+            }
+        },
         lights: Lights {
             parking: s.light_parking,
             low: s.light_low_beam,
@@ -1004,6 +1045,7 @@ mod tests {
         adblue: true,
         air_emergency: true,
         diff_lock: true,
+        lift_axle: true,
         navigation: true,
         navigation_distance: true,
         navigation_time: true,
@@ -1315,6 +1357,41 @@ mod tests {
     }
 
     #[test]
+    fn lift_axles_report_active_when_down_and_are_null_without_a_truck_or_the_channels() {
+        let mut s = Snapshot::new(ALL_CAPS);
+        s.truck_present = true;
+        let v = parse(&encode(&s, &meta(), env()));
+        // Down is the normal state: active, lamps off.
+        assert_eq!(v["axle"]["truck_active"], true);
+        assert_eq!(v["axle"]["trailer_active"], true);
+        assert_eq!(v["axle"]["truck_indicator"], false);
+        assert_eq!(v["axle"]["trailer_indicator"], false);
+
+        s.lift_axle = true;
+        s.lift_axle_indicator = true;
+        s.trailer_lift_axle = true;
+        let v = parse(&encode(&s, &meta(), env()));
+        assert_eq!(v["axle"]["truck_active"], false);
+        assert_eq!(v["axle"]["truck_indicator"], true);
+        assert_eq!(v["axle"]["trailer_active"], false);
+        assert_eq!(v["axle"]["trailer_indicator"], false);
+
+        // The truck is gone (menu): nothing is reported, not a stale value.
+        s.truck_present = false;
+        let v = parse(&encode(&s, &meta(), env()));
+        assert!(v["axle"]["truck_active"].is_null() && v["axle"]["trailer_active"].is_null());
+        // A game without the channels.
+        let mut old = Snapshot::new(Caps::default());
+        old.truck_present = true;
+        let v = parse(&encode(&old, &meta(), env()));
+        for key in ["truck_active", "truck_indicator", "trailer_active", "trailer_indicator"] {
+            assert!(v["axle"][key].is_null(), "{key}");
+        }
+        // Wipers and the engine brake keep their place.
+        assert!(v["ind"]["wipers"].is_boolean() && v["ind"]["engine_brake"].is_boolean());
+    }
+
+    #[test]
     fn cruise_and_indicators_normalise() {
         let mut s = Snapshot::new(ALL_CAPS);
         s.truck_present = true;
@@ -1420,5 +1497,18 @@ mod tests {
         assert_eq!(before, s.discrete());
         s.hazard = true;
         assert_ne!(before, s.discrete());
+        // A lift axle control, its lamp, and the same for the trailer: each wakes the worker.
+        let toggles: [fn(&mut Snapshot); 4] = [
+            |s| s.lift_axle = true,
+            |s| s.lift_axle_indicator = true,
+            |s| s.trailer_lift_axle = true,
+            |s| s.trailer_lift_axle_indicator = true,
+        ];
+        for toggle in toggles {
+            let mut s = Snapshot::new(ALL_CAPS);
+            let before = s.discrete();
+            toggle(&mut s);
+            assert_ne!(before, s.discrete());
+        }
     }
 }
